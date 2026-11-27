@@ -14,15 +14,31 @@ final class ClockOptions {
         return value instanceof String && ((String) value).matches("#[a-fA-F0-9]{6}") ? (String) value : fallback;
     }
 
+    /** The night colour of the lit words, which the widgets take too. */
+    static String nightLit(Map<String, Object> settings) {
+        return color(settings.get("nightLitColor"), "#822222");
+    }
+
     static Map<String, Object> from(Map<String, Object> settings) {
+        return from(settings, false);
+    }
+
+    /** At night the three night colours stand in for the day ones. */
+    static Map<String, Object> from(Map<String, Object> settings, boolean night) {
         Map<String, Object> data = new LinkedHashMap<>();
         // The language's name as the setting shows it; the page finds its file
         // in languages/index.json, so a new language needs no code here.
         Object language = settings.get("language");
         data.put("languageName", language instanceof String ? language : "English");
-        data.put("lit", color(settings.get("litColor"), "#FFFFFF"));
-        data.put("unlit", color(settings.get("unlitColor"), "#262626"));
-        data.put("background", color(settings.get("backgroundColor"), "#000000"));
+        if (night) {
+            data.put("lit", nightLit(settings));
+            data.put("unlit", color(settings.get("nightUnlitColor"), "#1A0A0A"));
+            data.put("background", color(settings.get("nightBackgroundColor"), "#000000"));
+        } else {
+            data.put("lit", color(settings.get("litColor"), "#FFFFFF"));
+            data.put("unlit", color(settings.get("unlitColor"), "#262626"));
+            data.put("background", color(settings.get("backgroundColor"), "#000000"));
+        }
         data.put("dots", !Boolean.FALSE.equals(settings.get("minuteDots")));
         Object size = settings.get("size");
         double percent = size instanceof Number ? ((Number) size).doubleValue() : 85;

@@ -25,22 +25,29 @@ def manifest(**overrides):
     return data
 
 
+def _put(archive, name, body):
+    """An entry with a fixed date: writestr(name, ...) stamps the current time
+    at 2-second resolution, so the same package built a moment later had
+    another digest, and a test comparing two builds failed now and then."""
+    archive.writestr(zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0)), body)
+
+
 def jar(files=None):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as archive:
         for name, body in (files or {'classes.dex': b'dex\n035\0'}).items():
-            archive.writestr(name, body)
+            _put(archive, name, body)
     return buffer.getvalue()
 
 
 def package(data=None, extra=None):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as archive:
-        archive.writestr('kiosk-satellite-plugin.json', json.dumps(data or manifest()))
-        archive.writestr('plugin.jar', jar())
-        archive.writestr('LICENSE', 'MIT')
+        _put(archive, 'kiosk-satellite-plugin.json', json.dumps(data or manifest()))
+        _put(archive, 'plugin.jar', jar())
+        _put(archive, 'LICENSE', 'MIT')
         for name, body in (extra or {}).items():
-            archive.writestr(name, body)
+            _put(archive, name, body)
     return buffer.getvalue()
 
 

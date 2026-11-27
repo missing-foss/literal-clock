@@ -54,11 +54,19 @@ Under **Plugin Manager → Literal Clock**:
 - **Size**: how much of the screen the clock fills;
 - **Slow drift**: moves the clock a little each minute, round a small circle once an hour.
 
+Under **Night**:
+
+- **Night mode**, on by default: at night the clock takes its night colours, and the corner widgets and At a Glance row take the night colour of the lit words;
+- **Decide by**: **Light sensor** (night at or below **Dark below**, 5 lux by default, and day again above it by a quarter, as the stock Clock does) or **Time window** (**From** 22:00 **To** 07:00 by default). A tablet without a light sensor uses the time window;
+- **Night: lit words**, **Night: unlit letters** and **Night: background**: #822222, #1A0A0A and black by default.
+
+Kiosk Satellite's own Night mode belongs to its Clock screensaver alone, by design: it isn't reported to plugin screensavers, so **Decide by** is what decides.
+
 Choose **Literal Clock** under **Screensaver → Screensaver mode**. Kiosk Satellite decides when the screensaver shows; the clock redraws once a minute and does nothing in between. The letters use the system font, so no font is shipped.
 
 ## Requirements
 
-Android 7.0 or newer, on any device where Kiosk Satellite can show a screensaver. (An Echo Dot running Kiosk Satellite has no screen, so no screensaver.) Kiosk Satellite 2026.10.23 or newer.
+Android 7.0 or newer, on any device where Kiosk Satellite can show a screensaver. (An Echo Dot running Kiosk Satellite has no screen, so no screensaver.) Kiosk Satellite 2026.11.6 or newer.
 
 ## Installation
 
@@ -82,7 +90,7 @@ For testing, build the ZIP (below) and use **Plugin Manager → Developer Tools 
 
 ## Data
 
-Literal Clock sends no data anywhere: it reads only its own files and makes no network request.
+Literal Clock sends no data anywhere and makes no network request. Besides its own files, it reads the light sensor and which screensaver is on screen, for Night mode; that is why it asks for the **host.read** permission. It reads nothing else through it.
 
 ## Develop
 
@@ -101,7 +109,7 @@ python3 tools/build.py --android-platform 35     # dist/literal-clock-<version>.
 
 `tools/screenshots.py` renders the Screenshots above from `assets/clock/` at a fixed time, and rewrites their captions from the settings each shot uses. It needs Chromium (or Chrome) and ffmpeg with libwebp; run it again when the face changes.
 
-The screensaver itself is `assets/clock/`: an HTML page, with `wordclock.js` turning a time into lit cells. The Java plugin only publishes the page with its settings.
+The screensaver itself is `assets/clock/`: an HTML page, with `wordclock.js` turning a time into lit cells. The Java plugin publishes the page with its settings, and decides when it is night (`NightRule.java`).
 
 The icon's source is `art/icon.svg`. Render it with `rsvg-convert -w 256 -h 256 art/icon.svg -o assets/icon.png` (it needs the DejaVu Sans Bold font).
 

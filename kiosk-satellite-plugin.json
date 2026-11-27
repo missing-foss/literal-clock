@@ -2,15 +2,16 @@
   "schemaVersion": 1,
   "id": "literal-clock",
   "name": "Literal Clock",
-  "version": "0.1.7",
+  "version": "0.2.0",
   "apiVersion": 1,
   "minAndroidSdk": 24,
-  "minAppVersion": "2026.10.23",
+  "minAppVersion": "2026.11.6",
   "entryClass": "org.missing_foss.literalclock.LiteralClockPlugin",
   "description": "A word clock screensaver: a grid of letters where the words that tell the time light up, with four corner dots for the minutes in between. In English, French, German, Dutch, Italian, Spanish, Portuguese, Serbian (Latin and Cyrillic) and Simplified Chinese, one at a time or several in turn.",
   "author": "missing-foss",
   "license": "Apache-2.0",
   "capabilities": [
+    "host.read",
     "screensaver"
   ],
   "icon": "icon.png",
@@ -227,11 +228,163 @@
       "default": true,
       "group": "Clock",
       "description": "Moves the clock a little each minute, round a small circle once an hour."
+    },
+    {
+      "key": "nightMode",
+      "type": "boolean",
+      "title": "Night mode",
+      "default": true,
+      "group": "Night",
+      "description": "Dims the clock when the room goes dark, like the Clock screensaver."
+    },
+    {
+      "key": "nightBy",
+      "type": "select",
+      "title": "Decide by",
+      "default": "Light sensor",
+      "options": [
+        "Light sensor",
+        "Time window"
+      ],
+      "group": "Night",
+      "visibleWhen": {
+        "key": "nightMode",
+        "equals": true
+      },
+      "description": "Until Kiosk Satellite tells plugins it's night: then its own Night mode decides."
+    },
+    {
+      "key": "nightLux",
+      "type": "number",
+      "title": "Dark below",
+      "default": 5,
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "unit": "lux",
+      "group": "Night",
+      "visibleWhen": {
+        "key": "nightBy",
+        "equals": "Light sensor"
+      },
+      "description": "Night at or below this; day again above it by a quarter."
+    },
+    {
+      "key": "nightFrom",
+      "type": "select",
+      "title": "From",
+      "default": "22:00",
+      "options": [
+        "00:00",
+        "01:00",
+        "02:00",
+        "03:00",
+        "04:00",
+        "05:00",
+        "06:00",
+        "07:00",
+        "08:00",
+        "09:00",
+        "10:00",
+        "11:00",
+        "12:00",
+        "13:00",
+        "14:00",
+        "15:00",
+        "16:00",
+        "17:00",
+        "18:00",
+        "19:00",
+        "20:00",
+        "21:00",
+        "22:00",
+        "23:00"
+      ],
+      "group": "Night",
+      "visibleWhen": {
+        "key": "nightMode",
+        "equals": true
+      },
+      "description": "Used with Decide by: Time window, or on a tablet without a light sensor."
+    },
+    {
+      "key": "nightTo",
+      "type": "select",
+      "title": "To",
+      "default": "07:00",
+      "options": [
+        "00:00",
+        "01:00",
+        "02:00",
+        "03:00",
+        "04:00",
+        "05:00",
+        "06:00",
+        "07:00",
+        "08:00",
+        "09:00",
+        "10:00",
+        "11:00",
+        "12:00",
+        "13:00",
+        "14:00",
+        "15:00",
+        "16:00",
+        "17:00",
+        "18:00",
+        "19:00",
+        "20:00",
+        "21:00",
+        "22:00",
+        "23:00"
+      ],
+      "group": "Night",
+      "visibleWhen": {
+        "key": "nightMode",
+        "equals": true
+      }
+    },
+    {
+      "key": "nightLitColor",
+      "type": "color",
+      "title": "Night: lit words",
+      "default": "#822222",
+      "group": "Night",
+      "visibleWhen": {
+        "key": "nightMode",
+        "equals": true
+      },
+      "description": "Also the colour of the widgets and At a Glance at night."
+    },
+    {
+      "key": "nightUnlitColor",
+      "type": "color",
+      "title": "Night: unlit letters",
+      "default": "#1A0A0A",
+      "group": "Night",
+      "visibleWhen": {
+        "key": "nightMode",
+        "equals": true
+      }
+    },
+    {
+      "key": "nightBackgroundColor",
+      "type": "color",
+      "title": "Night: background",
+      "default": "#000000",
+      "group": "Night",
+      "visibleWhen": {
+        "key": "nightMode",
+        "equals": true
+      }
     }
   ],
   "groups": [
     {
       "title": "Clock"
+    },
+    {
+      "title": "Night"
     }
   ]
 }

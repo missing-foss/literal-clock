@@ -24,10 +24,10 @@ except ValueError as error:
 sources = [*sorted((root / 'sdk/src').rglob('*.java')), *sorted((root / 'src').rglob('*.java')), *sorted((root / 'tests').rglob('*.java'))]
 with tempfile.TemporaryDirectory(prefix='kiosk-plugin-test-') as directory:
     subprocess.run([tool('javac'), '--release', '8', '-cp', platform, '-d', directory, *map(str, sources)], check=True)
-    for test in ['LiteralClockTest']:
+    for test in ['LiteralClockTest', 'org.missing_foss.literalclock.NightTest']:
         subprocess.run([tool('java'), '-ea', '-cp', os.pathsep.join([directory, platform]), test], check=True)
 
 subprocess.run(['node', '--test', *map(str, sorted((root / 'tests').glob('*.test.js')))], check=True)
 
-for script in ['test_android_sdk.py', 'test_plugin_manifest.py', 'test_plugin_assets.py', 'test_community_plugins.py']:
+for script in ['test_android_sdk.py', 'test_plugin_manifest.py', 'test_plugin_assets.py', 'test_community_plugins.py', 'test_settings_keys.py']:
     subprocess.run([sys.executable, str(root / 'tools' / script)], check=True)

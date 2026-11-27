@@ -29,6 +29,9 @@ public final class LiteralClockTest {
         s.put("minuteDots", true);
         s.put("size", 85.0);
         s.put("drift", true);
+        // Night has its own test (NightTest), with a clock of its own; here
+        // the wall clock would decide the colours.
+        s.put("nightMode", false);
         return s;
     }
 
