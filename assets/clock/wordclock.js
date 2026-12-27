@@ -98,12 +98,16 @@
   // not from when the page started, so a restart or a DST change lands on
   // the same language: whole local days, then hours, then five minutes.
   // every is '5 minutes', '1 hour' or '1 day'; anything else is an hour.
+  // After a slide button, held is the slot from which the clock turns the
+  // carousel again (the slot before it already shows its language), and
+  // offset how far the list has been moved from the clock's own place.
   // Null when names is empty.
-  function carouselName(names, every, date) {
+  function carouselName(names, every, date, held, offset) {
     if (!names.length) return null;
     var days = Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
     var slot = every === '1 day' ? days : days * 24 + date.getHours();
     if (every === '5 minutes') slot = slot * 12 + Math.floor(date.getMinutes() / 5);
+    if (Number.isInteger(held) && Number.isInteger(offset)) slot = (slot === held - 1 ? held : slot) + offset;
     return names[((slot % names.length) + names.length) % names.length];
   }
 

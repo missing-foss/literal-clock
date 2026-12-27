@@ -9,6 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const WordClock = require('../assets/clock/wordclock.js');
 
 const languagesDir = path.join(__dirname, '..', 'assets', 'clock', 'languages');
@@ -210,6 +211,47 @@ test('the carousel follows the local date across a DST change: one day is one st
     assert.strictEqual(today, (previous + 1) % names.length, `2026 day ${day}`);
     previous = today;
   }
+});
+
+test('after a slide button the language stays a full period, then the carousel goes on from it', () => {
+  const names = ['A', 'B', 'C', 'D', 'E'];
+  const slots = { '5 minutes': 5, '1 hour': 60, '1 day': 1440 };
+  for (const [every, minutes] of Object.entries(slots)) {
+    const at = (n) => new Date(2026, 9, 5, 0, n * minutes); // Slot n from a Monday's midnight, clear of a DST change.
+    const slot = Math.round(Date.UTC(2026, 9, 5) / 60000 / minutes);
+    const name = (n) => WordClock.carouselName(names, every, at(n), slot + 1, 2);
+    const first = names.indexOf(name(0));
+    assert.strictEqual(first, (slot + 1 + 2) % 5, every);
+    assert.deepStrictEqual([name(1), name(2), name(3)], [names[first], names[(first + 1) % 5], names[(first + 2) % 5]], every);
+  }
+  // A clock set back since the press: the clock's own turn, not a language held for ever.
+  assert.strictEqual(WordClock.carouselName(names, '1 day', new Date(2026, 9, 5), Math.round(Date.UTC(2026, 9, 9) / 86400000), 0),
+    WordClock.carouselName(names, '1 day', new Date(2026, 9, 5)));
+});
+
+// The page itself, with just enough of a browser to run it: the id of the
+// language it shows for these options.
+async function pageLanguage(options) {
+  const assets = path.join(__dirname, '..', 'assets', 'clock');
+  const element = () => ({ style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} },
+    appendChild() {}, setAttribute() {} });
+  const root = element();
+  const document = { documentElement: root, head: element(), createElement: element, getElementById: element, querySelectorAll: () => [] };
+  vm.runInNewContext(fs.readFileSync(path.join(assets, 'clock.js'), 'utf8'), {
+    WordClock, document,
+    location: { hash: `#${encodeURIComponent(JSON.stringify(options))}` },
+    setTimeout() {},
+    fetch: async (file) => ({ json: async () => JSON.parse(fs.readFileSync(path.join(assets, file), 'utf8')) }),
+  });
+  for (let turn = 0; turn < 50 && !root.lang; turn++) await new Promise(setImmediate);
+  return root.lang;
+}
+
+test('the page shows the language a slide button brought', async () => {
+  // Held from slot 0: long past, so only the offset moves the list.
+  const page = (offset) => pageLanguage({ carousel: true, carouselEvery: '1 day', carouselLanguages: 'English\nDeutsch',
+    carouselHeld: 0, carouselOffset: offset });
+  assert.deepStrictEqual([await page(0), await page(1)].sort(), ['de', 'en']);
 });
 
 test('the carousel lists only languages with a file, in the order given, repeats kept', () => {

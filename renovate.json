@@ -1,0 +1,64 @@
+{
+  "description": [
+    "Dependency updates for literal-clock. Renovate's pull requests go through reviewer-bot, CI and merge-bot like any other, and none is merged automatically.",
+    "Each pull request asks reviewer-bot for a review and is assigned to garfin-bot, the repository's owner bot, which fixes a red one: the assignment is what puts it in the owner's inbox.",
+    "Only the actions in the CI and release workflows are covered: the plugin is built with javac, d8 and Python, and ships nothing third-party, so no other manifest names a dependency.",
+    "The runner image is left alone: the same manager reads it, but it is the toolchain, moved by hand. So is the JDK, pinned with its sha256 in tools/jdk.sh, which no manager reads.",
+    "Updates arrive once a month, in the night of the first Wednesday: Renovate requires both day fields of the schedule to match. A handful of actions doesn't need a weekly round.",
+    "Everything is one pull request, major versions included, so a month of bumps is one CI run and one review.",
+    "A release must be three days old before it is proposed; a release whose date the registry does not publish is still proposed.",
+    "osvVulnerabilityAlerts is on, but Renovate matches no GitHub action against that database yet, so today it changes nothing: a fix for an action comes with the monthly round.",
+    "Actions are pinned by commit, with the version in a comment: a tag can be moved to other code, a commit can't.",
+    "A pull request is rebased whenever it falls behind main, not only when it conflicts: the merge desk needs main as an ancestor.",
+    "actions/upload-artifact is left alone: it stays on the v3.2.2-node20 build, pinned by commit, because v4's artifact client refuses any host but github.com. Moving it is a change made by hand."
+  ],
+  "extends": [
+    "config:recommended"
+  ],
+  "timezone": "Europe/Zurich",
+  "schedule": [
+    "* 0-5 1-7 * 3"
+  ],
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "osvVulnerabilityAlerts": true,
+  "enabledManagers": [
+    "github-actions"
+  ],
+  "pinDigests": true,
+  "separateMajorMinor": false,
+  "automerge": false,
+  "reviewers": [
+    "reviewer-bot"
+  ],
+  "assignees": [
+    "garfin-bot"
+  ],
+  "rebaseWhen": "behind-base-branch",
+  "packageRules": [
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "workflow actions"
+    },
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepTypes": [
+        "github-runner"
+      ],
+      "enabled": false
+    },
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDepNames": [
+        "actions/upload-artifact"
+      ],
+      "enabled": false
+    }
+  ]
+}

@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 
 from android_sdk import android_platform
+import sbom
 from plugin_manifest import build_manifest
 from plugin_assets import asset_files, MAX_PACKAGE_BYTES
 
@@ -80,4 +81,9 @@ with tempfile.TemporaryDirectory(prefix='kiosk-plugin-') as temp:
     digest = hashlib.sha256(package.read_bytes()).hexdigest()
     package.with_suffix('.zip.sha256').write_text(f'{digest}  {package.name}\n')
     (out / 'kiosk-satellite-plugin.json').write_bytes(manifest_bytes)
-    print(f'Package: {package}\nSHA-256: {digest}\nSDK: {sdk_jar}')
+    # The SBOM, from this build, and SHA256SUMS over the ZIP and it, as the
+    # handbook's release convention asks.
+    bom = sbom.write(package, manifest)
+    (out / 'SHA256SUMS').write_text(''.join(
+        f'{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n' for f in (package, bom)))
+    print(f'Package: {package}\nSHA-256: {digest}\nSBOM: {bom}\nSDK: {sdk_jar}')

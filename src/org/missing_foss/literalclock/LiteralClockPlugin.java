@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.missing_foss.literalclock;
 
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
 import me.jxl.kiosk.plugins.KioskPlugin;
 import me.jxl.kiosk.plugins.PluginHost;
 
 /**
  * The word clock screensaver. Kiosk Satellite owns when it shows; this
  * publishes the renderer, again when a setting that changes it does, and
- * again when night starts or ends, when it also tints the widgets.
+ * again when night starts or ends, when it also tints the widgets, and when
+ * a slide button steps the carousel.
  */
 public final class LiteralClockPlugin implements KioskPlugin {
     static final String KEY = "literal_clock";
@@ -23,7 +26,8 @@ public final class LiteralClockPlugin implements KioskPlugin {
     /** How Kiosk Satellite names this screensaver while it is on screen. */
     static final String VIEW = "plugin:literal-clock:" + KEY;
 
-    private final IntSupplier minuteOfDay;
+    /** Minutes of local time since the start of 1970, as the page counts its days. */
+    private final LongSupplier localMinutes;
     private final boolean tick;
     private PluginHost host;
     private Map<String, Object> settings;
@@ -37,16 +41,22 @@ public final class LiteralClockPlugin implements KioskPlugin {
     private boolean night;
     private String tint;
 
+    // The slide buttons, for the page: the clock's slot from which the carousel
+    // turns again, and how far its place in the list is from the clock's own.
+    private boolean stepped;
+    private int held;
+    private int offset;
+
     public LiteralClockPlugin() {
         this(() -> {
             Calendar now = Calendar.getInstance();
-            return now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE);
+            return Math.floorDiv(now.getTimeInMillis() + now.get(Calendar.ZONE_OFFSET) + now.get(Calendar.DST_OFFSET), 60000L);
         }, true);
     }
 
     /** For the tests: a clock of their own, and no ticker thread. */
-    LiteralClockPlugin(IntSupplier minuteOfDay, boolean tick) {
-        this.minuteOfDay = minuteOfDay;
+    LiteralClockPlugin(LongSupplier localMinutes, boolean tick) {
+        this.localMinutes = localMinutes;
         this.tick = tick;
     }
 
@@ -70,6 +80,10 @@ public final class LiteralClockPlugin implements KioskPlugin {
             sensor = NightRule.Sensor.ABSENT;
             update();
         }
+        // On its own: an app without the slide event refuses it, and night goes on.
+        try {
+            host.subscribe("screensaver.slide");
+        } catch (RuntimeException | LinkageError olderApp) {}
         if (tick) {
             ticker = Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "literal-clock-night");
@@ -83,13 +97,52 @@ public final class LiteralClockPlugin implements KioskPlugin {
 
     @Override
     public synchronized void configure(Map<String, Object> settings) {
+        // Another list or interval: the steps taken in the old one mean nothing in it.
+        if (this.settings != null && !carousel(this.settings).equals(carousel(settings))) stepped = false;
         this.settings = settings;
         update();
     }
 
-    /** The minute's check. */
+    private static String carousel(Map<String, Object> settings) {
+        Map<String, Object> options = ClockOptions.from(settings);
+        return options.get("carousel") + "\n" + options.get("carouselEvery") + "\n" + options.get("carouselLanguages");
+    }
+
+    /** The minute's check. It must not throw: the ticker drops a task that does, and with it the time window. */
     synchronized void minute() {
-        update();
+        try {
+            update();
+        } catch (IllegalStateException busy) {
+            // Too soon after quick presses: the next check publishes it.
+        }
+    }
+
+    /**
+     * A slide button: the next or the previous language of the list. It stays
+     * until the clock's first boundary at least a full period away, and the
+     * carousel goes on from there. Rows that repeat the language on screen
+     * are passed over, so a press always changes it.
+     */
+    private void step(int by) {
+        Map<String, Object> options = ClockOptions.from(settings);
+        String[] names = ((String) options.get("carouselLanguages")).split("\n");
+        if (!Boolean.TRUE.equals(options.get("carousel")) || new HashSet<>(Arrays.asList(names)).size() < 2) return;
+        // The page's own count, in wordclock.js: carouselName.
+        Object every = options.get("carouselEvery");
+        int period = "5 minutes".equals(every) ? 5 : "1 day".equals(every) ? 1440 : 60;
+        int slot = (int) Math.floorDiv(localMinutes.getAsLong(), (long) period);
+        int place = !stepped ? slot : (slot == held - 1 ? held : slot) + offset;
+        String shown = names[Math.floorMod(place, names.length)];
+        do place += by; while (names[Math.floorMod(place, names.length)].equals(shown));
+        stepped = true;
+        held = slot + 1;
+        offset = Math.floorMod(place - held, names.length);
+        try {
+            update();
+        } catch (IllegalStateException busy) {
+            // The app takes four publications a second: quicker presses show together, a second later.
+            if (ticker != null) ticker.schedule(this::minute, 1, TimeUnit.SECONDS);
+        }
     }
 
     private synchronized void light(boolean ok, Object data) {
@@ -132,13 +185,20 @@ public final class LiteralClockPlugin implements KioskPlugin {
             if (!shown) tint = null;
             onScreen = shown;
             update();
+        } else if ("ks.screensaver.slide".equals(event)) {
+            if ("next".equals(payload.get("direction"))) step(1);
+            else if ("previous".equals(payload.get("direction"))) step(-1);
         }
     }
 
     private void update() {
         if (host == null || settings == null) return;
-        night = NightRule.from(settings).night(sensor, lux, minuteOfDay.getAsInt(), night);
+        night = NightRule.from(settings).night(sensor, lux, (int) Math.floorMod(localMinutes.getAsLong(), 1440L), night);
         Map<String, Object> options = ClockOptions.from(settings, night);
+        if (stepped) {
+            options.put("carouselHeld", held);
+            options.put("carouselOffset", offset);
+        }
         // Publishing recreates the page, so only on a change.
         if (!options.equals(published)) {
             host.publishScreensaverAsset(KEY, TITLE, ENTRY, options);
@@ -177,5 +237,6 @@ public final class LiteralClockPlugin implements KioskPlugin {
         host = null;
         published = null;
         tint = null;
+        stepped = false;
     }
 }

@@ -6,7 +6,9 @@
   { "id": "it", "name": "Italiano" },
   { "id": "es", "name": "Español" },
   { "id": "pt", "name": "Português" },
+  { "id": "pl", "name": "Polski" },
   { "id": "sr-Latn", "name": "Srpski (latinica)" },
   { "id": "sr-Cyrl", "name": "Српски (ћирилица)" },
+  { "id": "el", "name": "Ελληνικά" },
   { "id": "zh-Hans", "name": "简体中文" }
 ]

@@ -66,7 +66,7 @@
   function wanted(now) {
     if (options.carousel === true) {
       var names = WordClock.carouselNames(options.carouselLanguages, index.map(function (e) { return e.name; }));
-      var name = WordClock.carouselName(names, options.carouselEvery, now);
+      var name = WordClock.carouselName(names, options.carouselEvery, now, options.carouselHeld, options.carouselOffset);
       if (name !== null) return name;
     }
     return languageName;

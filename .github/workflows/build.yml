@@ -1,7 +1,8 @@
 # The GitHub release: on a pushed v* tag, test and build the plugin, then
-# attach the manifest, the ZIP and its checksum to a draft release for that
-# tag. A person checks the draft and publishes it. Kiosk Satellite takes
-# only assets uploaded by this workflow, so they are never attached by hand.
+# attach the manifest, the ZIP, its checksum, its SBOM (tools/sbom.py) and
+# SHA256SUMS to a draft release for that tag. A person checks the draft and
+# publishes it. Kiosk Satellite takes only assets uploaded by this workflow,
+# so they are never attached by hand.
 name: Release
 on:
   push:
@@ -31,10 +32,30 @@ jobs:
               raise SystemExit(f'The tag {tag} is not the manifest version {version}: '
                                f'tag v{version}, or change the manifest first.')
           PY
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
-        with:
-          distribution: temurin
-          java-version: '21'
+      - name: Release notes from CHANGELOG.md
+        # The draft's notes are the CHANGELOG section for this tag, as
+        # written and reviewed in the version's PR: Kiosk Satellite shows
+        # them in its update review. A tag without a section, or with an
+        # empty one, fails here, before anything is built or uploaded.
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          notes="$RUNNER_TEMP/release-notes.md"
+          # The lines under `## X.Y.Z` up to the next `## ` heading, without
+          # the heading and without blank lines at either end.
+          awk -v v="$version" '
+            /^## / { if (found) exit; if ($2 == v) found = 1; next }
+            found && (n || NF) { line[++n] = $0 }
+            END { while (n && line[n] ~ /^[[:space:]]*$/) n--
+                  for (i = 1; i <= n; i++) print line[i] }
+          ' CHANGELOG.md > "$notes"
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            echo "::error::CHANGELOG.md has no '## $version' section, or it is empty: write the release's entry before tagging."
+            exit 1
+          fi
+          echo "NOTES_FILE=$notes" >> "$GITHUB_ENV"
+          cat "$notes"
+      - name: The pinned JDK
+        run: bash tools/jdk.sh
       # The runner image's own Android SDK, so no action beyond GitHub's.
       - name: Install Android build tools
         run: |
@@ -56,10 +77,11 @@ jobs:
             echo "::error::$GITHUB_REF_NAME is already published; its assets are left as they are."
             exit 1
           fi
-          assets=(dist/*.zip dist/*.zip.sha256 dist/kiosk-satellite-plugin.json)
+          assets=(dist/*.zip dist/*.zip.sha256 dist/*.zip.cdx.json dist/SHA256SUMS dist/kiosk-satellite-plugin.json)
           if [ -z "$drafts" ]; then
             gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
-              --title "$GITHUB_REF_NAME" --notes '' "${assets[@]}"
+              --title "$GITHUB_REF_NAME" --notes-file "$NOTES_FILE" "${assets[@]}"
           else
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$NOTES_FILE"
           fi

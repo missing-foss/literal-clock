@@ -2,19 +2,129 @@
   "schemaVersion": 1,
   "id": "literal-clock",
   "name": "Literal Clock",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "apiVersion": 1,
   "minAndroidSdk": 24,
-  "minAppVersion": "2026.11.6",
+  "minAppVersion": "2026.12.3",
   "entryClass": "org.missing_foss.literalclock.LiteralClockPlugin",
-  "description": "A word clock screensaver: a grid of letters where the words that tell the time light up, with four corner dots for the minutes in between. In English, French, German, Dutch, Italian, Spanish, Portuguese, Serbian (Latin and Cyrillic) and Simplified Chinese, one at a time or several in turn.",
+  "description": "A word clock, as a screensaver and as a dashboard card: a grid of letters where the words that tell the time light up, with four corner dots for the minutes in between. In English, French, German, Dutch, Italian, Spanish, Portuguese, Polish, Serbian (Latin and Cyrillic), Greek and Simplified Chinese, one at a time or several in turn.",
   "author": "missing-foss",
   "license": "Apache-2.0",
   "capabilities": [
     "host.read",
-    "screensaver"
+    "screensaver",
+    "dashboard.card"
   ],
   "icon": "icon.png",
+  "dashboard": {
+    "cards": [
+      {
+        "key": "word-clock",
+        "name": "Word Clock",
+        "description": "The time in words, lit up in a grid of letters, in one of 12 languages.",
+        "icon": "mdi:alphabetical",
+        "group": "information",
+        "template": "cards/word-clock.json",
+        "size": {
+          "columns": 12,
+          "rows": 6
+        },
+        "settings": [
+          {
+            "key": "language",
+            "type": "select",
+            "name": "Language",
+            "default": "en",
+            "options": [
+              {
+                "value": "en",
+                "label": "English"
+              },
+              {
+                "value": "fr",
+                "label": "Français"
+              },
+              {
+                "value": "de",
+                "label": "Deutsch"
+              },
+              {
+                "value": "de.regional",
+                "label": "Deutsch (viertel vier, dreiviertel vier)"
+              },
+              {
+                "value": "nl",
+                "label": "Nederlands"
+              },
+              {
+                "value": "it",
+                "label": "Italiano"
+              },
+              {
+                "value": "it.dodici",
+                "label": "Italiano (sono le dodici)"
+              },
+              {
+                "value": "es",
+                "label": "Español"
+              },
+              {
+                "value": "es.en_punto",
+                "label": "Español (son las tres en punto)"
+              },
+              {
+                "value": "pt",
+                "label": "Português"
+              },
+              {
+                "value": "pt.brasil",
+                "label": "Português (Brasil)"
+              },
+              {
+                "value": "pl",
+                "label": "Polski"
+              },
+              {
+                "value": "sr-Latn",
+                "label": "Srpski (latinica)"
+              },
+              {
+                "value": "sr-Cyrl",
+                "label": "Српски (ћирилица)"
+              },
+              {
+                "value": "el",
+                "label": "Ελληνικά"
+              },
+              {
+                "value": "zh-Hans",
+                "label": "简体中文"
+              },
+              {
+                "value": "zh-Hans.sishiwu",
+                "label": "简体中文 (四十五分)"
+              },
+              {
+                "value": "zh-Hans.cha",
+                "label": "简体中文 (差五分)"
+              }
+            ]
+          },
+          {
+            "key": "lit_color",
+            "type": "color",
+            "name": "Lit words"
+          },
+          {
+            "key": "minute_dots",
+            "type": "switch",
+            "name": "Minute dots",
+            "default": true
+          }
+        ]
+      }
+    ]
+  },
   "settings": [
     {
       "key": "language",
@@ -29,8 +139,10 @@
         "Italiano",
         "Español",
         "Português",
+        "Polski",
         "Srpski (latinica)",
         "Српски (ћирилица)",
+        "Ελληνικά",
         "简体中文"
       ],
       "group": "Clock",
@@ -154,8 +266,10 @@
             "Italiano",
             "Español",
             "Português",
+            "Polski",
             "Srpski (latinica)",
             "Српски (ћирилица)",
+            "Ελληνικά",
             "简体中文"
           ]
         }

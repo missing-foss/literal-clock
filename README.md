@@ -4,7 +4,7 @@
 
 # Literal Clock
 
-A word clock screensaver for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite): a grid of letters where the words that tell the time light up, "IT IS TWENTY PAST FOUR", with four corner dots for the minutes in between.
+A word clock for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite), as a screensaver and as a card on native dashboards: a grid of letters where the words that tell the time light up, "IT IS TWENTY PAST FOUR", with four corner dots for the minutes in between.
 
 <!-- screenshots:start -->
 ## Screenshots
@@ -35,11 +35,29 @@ All at 10:47, with Slow drift off; every other setting at its default. Regenerat
 | Italiano | 11×12 | *mezzogiorno, mezzanotte* (default) or *sono le dodici* |
 | Español | 11×11 | *son las tres* (default) or *son las tres en punto* |
 | Português † | 16×9 | *Portugal (um quarto, menos)* (default) or *Brasil (quinze, para as)* |
+| Polski † | 16×12 | |
 | Srpski (latinica) | 16×9 | |
 | Српски (ћирилица) | 16×9 | |
+| Ελληνικά † | 16×9 | |
 | 简体中文 | 6×6 | *一刻, 三刻* (default), *四十五分* or *差五分* |
 
-† Unverified: the wording still waits for a native speaker's check.
+† Unverified: the wording still waits for a native speaker's check. If you speak the language, please [open an issue](../../issues) with corrections.
+
+For Ελληνικά, these are the sentences to check first:
+
+1. **Η ΩΡΑ ΕΙΝΑΙ** opens every sentence. Would **ΕΙΝΑΙ** alone read better?
+2. **On the hour**, the bare hour (Η ΩΡΑ ΕΙΝΑΙ ΤΡΕΙΣ). Should **ΑΚΡΙΒΩΣ** follow?
+3. **:25 and :35**: ΚΑΙ ΕΙΚΟΣΙ ΠΕΝΤΕ and ΠΑΡΑ ΕΙΚΟΣΙ ΠΕΝΤΕ.
+4. **Noon and midnight**: ΔΩΔΕΚΑ for both, with no ΜΕΣΗΜΕΡΙ or ΜΕΣΑΝΥΧΤΑ.
+5. **ΕΠΤΑ, ΟΚΤΩ, ΕΝΝΕΑ**: the formal forms, not ΕΦΤΑ, ΟΧΤΩ, ΕΝΝΙΑ.
+
+For Polski, these are the sentences to check first:
+
+1. **JEST** opens every sentence, the "to" forms too (JEST ZA PIĘĆ CZWARTA). Should those drop it?
+2. **:25**: DWADZIEŚCIA PIĘĆ PO TRZECIEJ. Or ZA PIĘĆ WPÓŁ DO CZWARTEJ?
+3. **:35**: ZA DWADZIEŚCIA PIĘĆ CZWARTA. Or PIĘĆ PO WPÓŁ DO CZWARTEJ?
+4. **The hours after PO and after WPÓŁ DO** share one form, -EJ (PO TRZECIEJ, WPÓŁ DO CZWARTEJ), lit in the same cells.
+5. **Noon and midnight**: DWUNASTA for both, with no POŁUDNIE or PÓŁNOC.
 
 A language is data, not code: a grid, the words as cells, and a sentence for each five minutes. [Adding a language](docs/adding-a-language.md) says how.
 
@@ -48,7 +66,7 @@ A language is data, not code: a grid, the words as cells, and a sentence for eac
 Under **Plugin Manager → Literal Clock**:
 
 - **Language**, and that language's usage choice, if it has one;
-- **Language carousel**: several languages in turn, in the order of the **Carousel languages** list (a language listed twice shows twice as often), changing every five minutes, on the hour or at midnight (**Change every**, one hour by default), with a short fade. Each language keeps its own usage choice. Off, or with no language in the list, **Language** applies;
+- **Language carousel**: several languages in turn, in the order of the **Carousel languages** list (a language listed twice shows twice as often), changing every five minutes, on the hour or at midnight (**Change every**, one hour by default), with a short fade. On Kiosk Satellite 2026.12.34 and newer, Home Assistant's **Screensaver next slide** and **Screensaver previous slide** buttons step through the list: the language they bring stays for at least one full **Change every** period, then the carousel goes on from there at its usual times. Each language keeps its own usage choice. Off, or with no language in the list, **Language** applies;
 - **Lit letters**, **Unlit letters** and **Background** colours;
 - **Minute dots**: the corner dots, one for each minute past the five-minute step, clockwise from the top left;
 - **Size**: how much of the screen the clock fills;
@@ -64,9 +82,19 @@ Kiosk Satellite's own Night mode belongs to its Clock screensaver alone, by desi
 
 Choose **Literal Clock** under **Screensaver → Screensaver mode**. Kiosk Satellite decides when the screensaver shows; the clock redraws once a minute and does nothing in between. The letters use the system font, so no font is shipped.
 
+### The dashboard card
+
+On a native dashboard, choose **Add card** and pick **Word Clock**. It is added 12 columns wide and 6 rows high, and the letters are as large as the card allows. Each card has its own settings, apart from the screensaver's:
+
+- **Language**: one per card. A language's other usages are entries of the same list, such as *Português (Brasil)*;
+- **Lit words**: the dashboard's text colour by default, or a colour of your choice, for the dots too;
+- **Minute dots**: on by default. Without them the letters are a little larger.
+
+A smaller card has smaller letters. For reading close by, 6 columns by 4 rows is enough for the grids 11 letters wide, 8 by 4 for those 16 wide (8 by 5 for Polski) and 4 by 3 for 简体中文; from across a room, keep 12 by 6. The card has no carousel (add a card per language instead) and no Night mode: its colours follow the dashboard. A tap does what the card's own **Tap** setting says. The letters use the system font from Kiosk Satellite 2026.12.37, and the font of the dashboard's skin before that.
+
 ## Requirements
 
-Android 7.0 or newer, on any device where Kiosk Satellite can show a screensaver. (An Echo Dot running Kiosk Satellite has no screen, so no screensaver.) Kiosk Satellite 2026.11.6 or newer.
+Android 7.0 or newer, on any device where Kiosk Satellite can show a screensaver. (An Echo Dot running Kiosk Satellite has no screen, so no screensaver.) Kiosk Satellite 2026.12.3 or newer.
 
 ## Installation
 
@@ -101,15 +129,20 @@ python3 tools/test.py                            # every test
 python3 tools/build.py --android-platform 35     # dist/literal-clock-<version>.zip
 ```
 
+The build also writes the ZIP's SBOM beside it, `literal-clock-<version>.zip.cdx.json` (CycloneDX 1.7, by `tools/sbom.py`), and `SHA256SUMS` over both. Nothing third-party goes into the ZIP, so the SBOM lists the plugin alone, with the ZIP's SHA-256. It fails if the ZIP gains an entry that `tools/sbom.py` doesn't name as the plugin's own (each code file, the card and the icon by name, and the language files under `assets/clock/languages/`): a new file has to be looked at there, and listed in the SBOM if it isn't the plugin's own.
+
 `tools/test.py` runs:
 
 - the plugin against the SDK;
 - the clock for every minute of the day in every language and usage, against the reviewed sentences in `tests/expected/`;
+- the card's template, against the screensaver, for every minute of the day in every language and usage;
 - the build tools' own tests.
 
 `tools/screenshots.py` renders the Screenshots above from `assets/clock/` at a fixed time, and rewrites their captions from the settings each shot uses. It needs Chromium (or Chrome) and ffmpeg with libwebp; run it again when the face changes.
 
 The screensaver itself is `assets/clock/`: an HTML page, with `wordclock.js` turning a time into lit cells. The Java plugin publishes the page with its settings, and decides when it is night (`NightRule.java`).
+
+The card is `assets/cards/word-clock.json`, a template Kiosk Satellite draws itself. `node tools/card.js` writes it from the language files; run it again when one of them changes, or the tests fail.
 
 The icon's source is `art/icon.svg`. Render it with `rsvg-convert -w 256 -h 256 art/icon.svg -o assets/icon.png` (it needs the DejaVu Sans Bold font).
 

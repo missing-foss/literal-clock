@@ -204,6 +204,7 @@ public final class NightTest {
         hostNightIgnored();
         noSensor();
         oldApp();
+        SlideTest.run();
         System.out.println("NightTest: ok");
     }
 }

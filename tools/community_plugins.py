@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,20 +47,58 @@ ALLOWED_HOSTS = {
 CAPABILITIES = {
     'overlay', 'native', 'entities', 'host.read', 'host.control', 'shizuku',
     'screensaver', 'screensaver.mode', 'noise', 'ha', 'voice.skin', 'voice.text', 'camera',
-    'barcode', 'ma',
+    'barcode', 'microphone', 'ma', 'player', 'vision.match', 'voice.match', 'device.owner',
+    'dashboard.skin', 'dashboard.card', 'dashboard.template', 'view',
+}
+# What a plugin without code may declare: Kiosk Satellite reads these from its files and runs nothing.
+DATA_CAPABILITIES = {'dashboard.skin', 'dashboard.card', 'dashboard.template', 'view'}
+VIEW_KEYS = {'key', 'title', 'icon', 'layout', 'template', 'quickControls', 'tabs', 'actions'}
+VIEW_ID_PATTERN = re.compile(r'[a-z][a-z0-9_-]{0,39}')
+MDI_ICON_PATTERN = re.compile(r'mdi:[a-z0-9]+(?:-[a-z0-9]+)*')
+DASHBOARD_KEY = re.compile(r'[a-z][a-z0-9-]*')
+CARD_SETTING_KEY = re.compile(r'[a-z][a-z0-9_]*')
+CARD_KEYS = {'key', 'name', 'description', 'icon', 'group', 'template', 'size', 'settings', 'popup'}
+# What only a card's list setting takes, as a plugin's own list setting does.
+CARD_LIST_KEYS = {'fields', 'row', 'addTitle', 'maxItems', 'minItems', 'duplicate'}
+CARD_SETTING_KEYS = {'key', 'type', 'name', 'default', 'placeholder', 'options', 'domains', 'min', 'max',
+                     'step'} | CARD_LIST_KEYS
+CARD_SETTING_TYPES = {'text', 'number', 'switch', 'entity', 'entities', 'select', 'color', 'icon', 'template', 'list'}
+# The field types of a card's list rows: a plugin's list fields without actions and lists inside.
+CARD_LIST_FIELD_TYPES = {'string', 'entity', 'icon', 'dashboard', 'cameraView', 'boolean', 'color', 'number', 'select'}
+# Card fields the dashboard stores itself, which a plugin card's settings cannot take over.
+CARD_RESERVED_KEYS = {
+    'type', 'grid_options', 'visibility', 'tap_action', 'hold_action', 'double_tap_action',
+    'view_layout', 'layout_options', 'background_color',
 }
 SETTING_TYPES = {
     'string', 'secret', 'entity', 'icon', 'dashboard', 'cameraView', 'boolean',
-    'color', 'number', 'select', 'list',
+    'color', 'number', 'select', 'list', 'action',
 }
 ID_PATTERN = re.compile(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)*')
 VERSION_PATTERN = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?')
+# A Kiosk Satellite release: year, month and the release within the month, without padding.
+APP_VERSION_PATTERN = re.compile(r'[0-9]{4}\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]{0,3})')
+# The first Kiosk Satellite release that installs plugins without code and the dashboard capabilities.
+# Older releases refuse such a plugin, so the index never offers it to them.
+DASHBOARD_APP_VERSION = '2026.12.3'
+# The first release that takes a dashboard card sized to its content (`rows` of `auto`), with a list setting or
+# with a popup of its own. Older ones refuse the manifest.
+CARD_EXTRAS_APP_VERSION = '2026.12.10'
+# The first release that takes each of these capabilities. Older ones refuse a manifest that declares it.
+CAPABILITY_APP_VERSIONS = {
+    'vision.match': '2026.12.20',
+    'voice.match': '2026.12.20',
+    'microphone': '2026.12.28',
+    'view': '2026.12.29',
+}
+APP_REPOSITORY = 'jxlarrea/kiosk-satellite'
 TAG_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,150}')
 REPOSITORY_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+')
 STEPS = [
     ('repository', 'Public repository with a license'),
     ('release', 'Stable release with assets published by GitHub Actions'),
     ('manifest', 'Manifest passes the SDK 1 checks'),
+    ('appVersion', 'Manifest names the oldest Kiosk Satellite release it works on'),
     ('package', 'Package matches its checksum and contains only plugin files'),
     ('readme', 'README.md at the release tag'),
     ('owner', 'Submitted by the repository owner'),
@@ -165,7 +204,10 @@ def validate_manifest(manifest):
     _text(manifest, 'name', 80)
     if not VERSION_PATTERN.fullmatch(_text(manifest, 'version', 40)):
         raise ValueError('Invalid version')
-    if not re.fullmatch(r'[a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)+', _text(manifest, 'entryClass', 200)):
+    # A plugin without an entry class has no code: only files Kiosk Satellite reads, such as dashboard skins.
+    data_only = 'entryClass' not in manifest
+    if not data_only and not re.fullmatch(
+            r'[a-zA-Z_$][a-zA-Z0-9_$]*(?:\.[a-zA-Z_$][a-zA-Z0-9_$]*)+', _text(manifest, 'entryClass', 200)):
         raise ValueError('Invalid entry class')
     sdk = manifest.get('minAndroidSdk')
     if not _integer(sdk) or sdk < 24:
@@ -176,15 +218,27 @@ def validate_manifest(manifest):
     caps = set(capabilities)
     if not caps <= CAPABILITIES:
         raise ValueError(f'Unsupported plugin capability: {", ".join(sorted(caps - CAPABILITIES))}')
-    if ('noise' in caps or 'voice.text' in caps) and 'host.read' not in caps:
-        raise ValueError('noise and voice.text need the host.read capability')
+    if caps & {'noise', 'voice.text', 'vision.match', 'voice.match'} and 'host.read' not in caps:
+        raise ValueError('noise, voice.text, vision.match and voice.match need the host.read capability')
     if 'voice.skin' in caps and not {'overlay', 'host.read'} <= caps:
         raise ValueError('voice.skin needs the overlay and host.read capabilities')
+    _validate_dashboard(manifest, caps)
+    _validate_views(manifest, caps)
+    if data_only:
+        if not caps <= DATA_CAPABILITIES:
+            raise ValueError('A plugin without code cannot declare this capability')
+        if any('template' not in v for v in (manifest.get('views') or [])):
+            raise ValueError('A plugin without code needs a template for every view')
+        if any(manifest.get(kind) for kind in ('commands', 'triggers', 'buttons')):
+            raise ValueError('A plugin without code cannot declare commands, triggers or buttons')
     for key, limit in (('description', 1000), ('author', 120), ('license', 120)):
         _text(manifest, key, limit)
     headless = manifest.get('headless')
     if headless is not None and not isinstance(headless, bool):
         raise ValueError('Invalid headless')
+    app_version = manifest.get('minAppVersion')
+    if app_version is not None and (not isinstance(app_version, str) or not APP_VERSION_PATTERN.fullmatch(app_version)):
+        raise ValueError('Invalid minAppVersion. Name a Kiosk Satellite release such as 2026.10.40')
     icon = manifest.get('icon')
     if icon is not None and (not isinstance(icon, str) or not valid_asset_path(icon) or not icon.lower().endswith('.png')):
         raise ValueError('Invalid icon. Name a PNG under assets/')
@@ -212,6 +266,9 @@ def validate_manifest(manifest):
             raise ValueError(f'Unsupported setting type for {key}')
         if setting.get('type') == 'secret' and setting.get('default') != '':
             raise ValueError('Secret settings must default to an empty string')
+        if setting.get('type') == 'action' and setting.get('default') != {}:
+            raise ValueError('Action settings must default to {}')
+        _check_domains(setting)
     for kind in ('commands', 'triggers', 'buttons'):
         ids = set()
         for item in manifest.get(kind, []):
@@ -224,6 +281,308 @@ def validate_manifest(manifest):
             _text(item, 'title', 80, kind)
             if kind == 'buttons':
                 _text(item, 'label', 40, kind)
+
+
+def _dashboard_list(dashboard, key):
+    value = dashboard.get(key)
+    if value is not None and not isinstance(value, list):
+        raise ValueError(f'Invalid dashboard {key}')
+    return value
+
+
+def _json_asset(path, what):
+    if not valid_asset_path(path) or not path.endswith('.json'):
+        raise ValueError(f'Invalid {what}')
+
+
+def _validate_dashboard(manifest, caps):
+    """The native dashboard rules from PluginManifest.kt: skins, cards and templates."""
+    dashboard = manifest.get('dashboard')
+    if dashboard is None:
+        for cap, entry in (('dashboard.skin', 'skins'), ('dashboard.card', 'cards'), ('dashboard.template', 'templates')):
+            if cap in caps:
+                raise ValueError(f'{cap} needs dashboard.{entry}')
+        return
+    if not isinstance(dashboard, dict):
+        raise ValueError('Invalid dashboard')
+    if not set(dashboard) <= {'skins', 'cards', 'templates'}:
+        raise ValueError('Unsupported dashboard entry')
+    cards = dashboard.get('cards')
+    if cards is not None and not (isinstance(cards, list) and cards):
+        raise ValueError('Invalid dashboard cards')
+    if bool(cards) != ('dashboard.card' in caps):
+        raise ValueError('dashboard.cards needs the dashboard.card capability')
+    for card in _limited(cards or [], 16, 'dashboard cards'):
+        _validate_dashboard_card(card)
+    _check_keys(cards or [], 'dashboard card')
+    skins = _dashboard_list(dashboard, 'skins')
+    templates = dashboard.get('templates')
+    if templates is not None and not (isinstance(templates, list) and templates):
+        raise ValueError('Invalid dashboard templates')
+    if (templates is not None) != ('dashboard.template' in caps):
+        raise ValueError('dashboard.templates needs the dashboard.template capability')
+    skin_keys = {s.get('key') for s in (skins or []) if isinstance(s, dict)}
+    for template in _limited(templates or [], 8, 'dashboard templates'):
+        if not isinstance(template, dict) or not set(template) <= {'key', 'name', 'description', 'template', 'preview', 'skin'}:
+            raise ValueError('Unsupported dashboard template entry')
+        _key(template, 'dashboard template')
+        _text(template, 'name', 40, 'dashboard template')
+        if 'description' in template:
+            _text(template, 'description', 120, 'dashboard template')
+        _json_asset(_text(template, 'template', 240, 'dashboard template'), 'dashboard template file')
+        if 'preview' in template:
+            preview = _text(template, 'preview', 240, 'dashboard template')
+            if not valid_asset_path(preview) or preview.lower().rsplit('.', 1)[-1] not in ('png', 'jpg', 'jpeg', 'webp'):
+                raise ValueError('Invalid dashboard template preview')
+        if 'skin' in template and _text(template, 'skin', 40, 'dashboard template') not in skin_keys:
+            raise ValueError("A dashboard template's skin is one of the plugin's own skins")
+    _check_keys(templates or [], 'dashboard template')
+    if bool(skins) != ('dashboard.skin' in caps):
+        raise ValueError('dashboard.skins needs the dashboard.skin capability')
+    for skin in _limited(skins or [], 8, 'dashboard skins'):
+        if not isinstance(skin, dict) or not set(skin) <= {'key', 'name', 'skin', 'fonts'}:
+            raise ValueError('Unsupported dashboard skin entry')
+        _key(skin, 'dashboard skin')
+        _text(skin, 'name', 40, 'dashboard skin')
+        _json_asset(_text(skin, 'skin', 240, 'dashboard skin'), 'dashboard skin file')
+        fonts = skin.get('fonts', [])
+        if not isinstance(fonts, list) or len(fonts) > 4:
+            raise ValueError('Too many dashboard skin fonts')
+        for font in fonts:
+            if (not isinstance(font, str) or not valid_asset_path(font)
+                    or font.lower().rsplit('.', 1)[-1] not in ('ttf', 'otf')):
+                raise ValueError('Invalid dashboard skin font')
+    _check_keys(skins or [], 'dashboard skin')
+
+
+def _validate_views(manifest, caps):
+    """The full-screen plugin view rules from PluginManifest.kt."""
+    if 'views' not in manifest:
+        if 'view' in caps:
+            raise ValueError('view capability needs views')
+        return
+    views = manifest.get('views')
+    if not isinstance(views, list) or not views:
+        raise ValueError('Invalid plugin views')
+    if 'view' not in caps:
+        raise ValueError('views needs the view capability')
+    for view in _limited(views, 4, 'plugin views'):
+        if not isinstance(view, dict) or not set(view) <= VIEW_KEYS:
+            raise ValueError('Unsupported plugin view entry')
+        _key(view, 'plugin view')
+        _text(view, 'title', 40, 'plugin view')
+        if 'icon' in view and not MDI_ICON_PATTERN.fullmatch(_text(view, 'icon', 80, 'plugin view')):
+            raise ValueError('Invalid plugin view icon')
+        if 'layout' in view and view['layout'] not in ('standard', 'full_bleed'):
+            raise ValueError('Invalid plugin view layout')
+        if 'template' in view:
+            _json_asset(_text(view, 'template', 240, 'plugin view'), 'plugin view template')
+        if 'quickControls' in view and not isinstance(view['quickControls'], bool):
+            raise ValueError('Invalid plugin view quickControls')
+        if 'tabs' in view:
+            tabs = view['tabs']
+            if not isinstance(tabs, list) or len(tabs) > 6:
+                raise ValueError('Too many plugin view tabs')
+            tab_ids = set()
+            for tab in tabs:
+                if not isinstance(tab, dict) or not set(tab) <= {'id', 'label', 'icon'}:
+                    raise ValueError('Unsupported plugin view tab entry')
+                tab_id = _text(tab, 'id', 40, 'plugin view tab')
+                if not VIEW_ID_PATTERN.fullmatch(tab_id) or tab_id in tab_ids:
+                    raise ValueError('Invalid or duplicate plugin view tab ID')
+                tab_ids.add(tab_id)
+                _text(tab, 'label', 32, 'plugin view tab')
+                if 'icon' in tab and not MDI_ICON_PATTERN.fullmatch(_text(tab, 'icon', 80, 'plugin view tab')):
+                    raise ValueError('Invalid plugin view tab icon')
+        if 'actions' in view:
+            actions = view['actions']
+            if not isinstance(actions, list) or len(actions) > 3:
+                raise ValueError('Too many plugin view actions')
+            action_ids = set()
+            for action in actions:
+                if not isinstance(action, dict) or not set(action) <= {'id', 'label', 'icon', 'primary'}:
+                    raise ValueError('Unsupported plugin view action entry')
+                action_id = _text(action, 'id', 40, 'plugin view action')
+                if not VIEW_ID_PATTERN.fullmatch(action_id) or action_id in action_ids:
+                    raise ValueError('Invalid or duplicate plugin view action ID')
+                action_ids.add(action_id)
+                _text(action, 'label', 32, 'plugin view action')
+                if 'icon' in action and not MDI_ICON_PATTERN.fullmatch(_text(action, 'icon', 80, 'plugin view action')):
+                    raise ValueError('Invalid plugin view action icon')
+                if 'primary' in action and not isinstance(action['primary'], bool):
+                    raise ValueError('Invalid plugin view action primary flag')
+    _check_keys(views, 'plugin view')
+
+
+def _limited(items, limit, what):
+    if len(items) > limit:
+        raise ValueError(f'Too many {what}')
+    return items
+
+
+def _key(entry, what):
+    key = _text(entry, 'key', 40, what)
+    if not DASHBOARD_KEY.fullmatch(key):
+        raise ValueError(f'Invalid or duplicate {what} key')
+    return key
+
+
+def _check_keys(entries, what):
+    keys = [e.get('key') for e in entries]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f'Invalid or duplicate {what} key')
+
+
+def _valid_domains(domains):
+    return (isinstance(domains, list) and 1 <= len(domains) <= 8
+            and all(isinstance(d, str) and re.fullmatch(r'[a-z_]{1,32}', d) for d in domains))
+
+
+def _check_domains(field):
+    """The entity domains an entity setting's picker offers, on a setting or a list row's field."""
+    if 'domains' in field:
+        if field.get('type') != 'entity':
+            raise ValueError('Only entity settings take domains')
+        if not _valid_domains(field['domains']):
+            raise ValueError('Invalid setting domains')
+    fields = field.get('fields')
+    if field.get('type') == 'list' and isinstance(fields, list):
+        for row_field in fields:
+            if isinstance(row_field, dict):
+                _check_domains(row_field)
+
+
+def _validate_card_list(row):
+    """A card's list setting, by the rules PluginManifest.kt holds a plugin's list setting to."""
+    if any(key in row for key in ('default', 'domains', 'options')):
+        raise ValueError('Invalid dashboard card list setting')
+    fields = row.get('fields')
+    if not isinstance(fields, list) or not 1 <= len(fields) <= 32:
+        raise ValueError('Invalid list setting')
+    by_key = {}
+    for field in fields:
+        if not isinstance(field, dict):
+            raise ValueError('Invalid list setting')
+        key = _text(field, 'key', 64, 'list setting')
+        if not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_]*', key) or key in by_key:
+            raise ValueError('Invalid or duplicate setting key')
+        _text(field, 'title', 80, 'list setting')
+        if field.get('type') not in CARD_LIST_FIELD_TYPES or 'choices' in field or 'group' in field:
+            raise ValueError('Invalid dashboard card list setting')
+        if 'required' in field and not isinstance(field['required'], bool):
+            raise ValueError('Invalid list setting')
+        _check_domains(field)
+        by_key[key] = field
+    most = row.get('maxItems', 32)
+    if not _integer(most) or not 1 <= most <= 32:
+        raise ValueError('Invalid list setting')
+    if 'minItems' in row and (not _integer(row['minItems']) or not 0 <= row['minItems'] <= most):
+        raise ValueError('Invalid list setting')
+    if 'addTitle' in row:
+        _text(row, 'addTitle', 40, 'list setting')
+    if 'duplicate' in row and not isinstance(row['duplicate'], bool):
+        raise ValueError('Invalid list setting')
+    shown = row.get('row')
+    if shown is None:
+        return
+    if not isinstance(shown, dict) or not set(shown) <= {'title', 'subtitle', 'icon'}:
+        raise ValueError('Invalid list setting')
+    if 'title' in shown and shown['title'] not in by_key:
+        raise ValueError('Invalid list setting')
+    if 'icon' in shown and (shown['icon'] not in by_key or by_key[shown['icon']].get('type') != 'icon'):
+        raise ValueError('Invalid list setting')
+    if 'subtitle' in shown:
+        keys = shown['subtitle'] if isinstance(shown['subtitle'], list) else [shown['subtitle']]
+        if not 1 <= len(keys) <= 4 or not all(isinstance(key, str) and key in by_key for key in keys):
+            raise ValueError('Invalid list setting')
+
+
+def _validate_dashboard_card(card):
+    if not isinstance(card, dict) or not set(card) <= CARD_KEYS:
+        raise ValueError('Unsupported dashboard card entry')
+    _key(card, 'dashboard card')
+    _text(card, 'name', 40, 'dashboard card')
+    if 'description' in card:
+        _text(card, 'description', 120, 'dashboard card')
+    if 'icon' in card and not re.fullmatch(r'mdi:[a-z0-9-]+', _text(card, 'icon', 80, 'dashboard card')):
+        raise ValueError('Invalid dashboard card icon')
+    if 'group' in card and card['group'] not in ('controls', 'information', 'layout'):
+        raise ValueError('Invalid dashboard card group')
+    _json_asset(_text(card, 'template', 240, 'dashboard card'), 'dashboard card template')
+    # The card's own popup: a second template, with a name and an icon for its header.
+    if 'popup' in card:
+        popup = card['popup']
+        if not isinstance(popup, dict) or not set(popup) <= {'template', 'name', 'icon'}:
+            raise ValueError('Invalid dashboard card popup')
+        _json_asset(_text(popup, 'template', 240, 'dashboard card popup'), 'dashboard card popup')
+        if 'name' in popup:
+            _text(popup, 'name', 40, 'dashboard card popup')
+        if 'icon' in popup and not re.fullmatch(r'mdi:[a-z0-9-]+', _text(popup, 'icon', 80, 'dashboard card popup')):
+            raise ValueError('Invalid dashboard card popup')
+    if 'size' in card:
+        size = card['size']
+        # Rows may be 'auto': the card is as tall as what its template draws.
+        if (not isinstance(size, dict) or not set(size) <= {'columns', 'rows'}
+                or not all((_integer(v) and 1 <= v <= 12) or (k == 'rows' and v == 'auto') for k, v in size.items())):
+            raise ValueError('Invalid dashboard card size')
+    settings = card.get('settings')
+    if settings is None:
+        return
+    if not isinstance(settings, list) or len(settings) > 24:
+        raise ValueError('Invalid or too many dashboard card settings')
+    keys = set()
+    for row in settings:
+        if not isinstance(row, dict) or not set(row) <= CARD_SETTING_KEYS:
+            raise ValueError('Unsupported dashboard card setting entry')
+        key = _text(row, 'key', 32, 'dashboard card setting')
+        if not CARD_SETTING_KEY.fullmatch(key) or key in CARD_RESERVED_KEYS or key in keys:
+            raise ValueError('Invalid or duplicate dashboard card setting key')
+        keys.add(key)
+        kind = _text(row, 'type', 16, 'dashboard card setting')
+        if kind not in CARD_SETTING_TYPES:
+            raise ValueError('Unsupported dashboard card setting type')
+        _text(row, 'name', 40, 'dashboard card setting')
+        if 'placeholder' in row:
+            _text(row, 'placeholder', 120, 'dashboard card setting')
+        if kind == 'list':
+            _validate_card_list(row)
+        elif CARD_LIST_KEYS & set(row):
+            raise ValueError('Only list settings take fields')
+        if 'domains' in row:
+            domains = row['domains']
+            if kind not in ('entity', 'entities'):
+                raise ValueError('Only entity settings take domains')
+            if not _valid_domains(domains):
+                raise ValueError('Invalid dashboard card setting domains')
+        for bound in ('min', 'max', 'step'):
+            if bound not in row:
+                continue
+            if kind != 'number':
+                raise ValueError(f'Only number settings take {bound}')
+            value = row[bound]
+            if not _integer(value) or not -100000 <= value <= 100000 or (bound == 'step' and value < 1):
+                raise ValueError(f'Invalid dashboard card setting {bound}')
+        if kind == 'select':
+            options = row.get('options')
+            if not isinstance(options, list) or not 1 <= len(options) <= 24:
+                raise ValueError('A select setting needs 1 to 24 options')
+            for option in options:
+                if not isinstance(option, dict) or not set(option) <= {'value', 'label'}:
+                    raise ValueError('Invalid dashboard card setting option')
+                _text(option, 'value', 64, 'dashboard card setting option')
+                _text(option, 'label', 40, 'dashboard card setting option')
+        elif 'options' in row:
+            raise ValueError('Only select settings take options')
+        if 'default' in row:
+            default = row['default']
+            ok = {
+                'switch': isinstance(default, bool),
+                'number': _integer(default) and -100000 <= default <= 100000,
+                'entities': isinstance(default, list) and len(default) <= 24
+                and all(isinstance(e, str) and len(e) <= 255 for e in default),
+            }.get(kind, isinstance(default, str) and len(default) <= 2000)
+            if not ok:
+                raise ValueError('Invalid dashboard card setting default')
 
 
 def valid_asset_path(path):
@@ -246,7 +605,8 @@ def validate_package(data, manifest):
     """
     if not 1 <= len(data) <= MAX_PACKAGE_BYTES:
         raise ValueError('Plugin ZIP must be at most 4 MB')
-    required = {MANIFEST_NAME, 'plugin.jar', 'LICENSE'}
+    data_only = 'entryClass' not in manifest
+    required = {MANIFEST_NAME, 'LICENSE'} if data_only else {MANIFEST_NAME, 'plugin.jar', 'LICENSE'}
     native = re.compile(r'native/(arm64-v8a|armeabi-v7a|x86_64)/lib[a-zA-Z0-9_]+\.so')
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
@@ -256,7 +616,7 @@ def validate_package(data, manifest):
     with archive:
         for entry in archive.infolist():
             name = entry.filename
-            allowed = name in required or native.fullmatch(name) or (
+            allowed = name in required or (name == 'plugin.jar' and not data_only) or native.fullmatch(name) or (
                 name.startswith('assets/') and valid_asset_path(name[len('assets/'):]))
             if entry.is_dir() or not allowed or name in seen:
                 raise ValueError(f'Unexpected or duplicate ZIP entry: {name}')
@@ -271,7 +631,8 @@ def validate_package(data, manifest):
             if native.fullmatch(name):
                 natives.append(name)
         if not required <= seen:
-            raise ValueError('Package needs kiosk-satellite-plugin.json, plugin.jar and LICENSE')
+            raise ValueError('Package needs kiosk-satellite-plugin.json and LICENSE' if data_only
+                             else 'Package needs kiosk-satellite-plugin.json, plugin.jar and LICENSE')
         if natives and 'native' not in manifest.get('capabilities', []):
             raise ValueError('Native libraries require the native capability')
         if len(natives) > 12:
@@ -290,7 +651,9 @@ def validate_package(data, manifest):
             raise ValueError('The packaged manifest is not valid JSON') from error
         if packaged != manifest:
             raise ValueError('Package manifest does not match the release manifest')
-        _validate_dex(archive.read('plugin.jar'))
+        if not data_only:
+            _validate_dex(archive.read('plugin.jar'))
+        _validate_dashboard_files(archive, seen, manifest)
         icon = manifest.get('icon')
         if icon is None:
             return None
@@ -300,6 +663,55 @@ def validate_package(data, manifest):
         if len(data) > MAX_ICON_BYTES or png_size(data) != (256, 256):
             raise ValueError('The icon must be a 256 by 256 PNG of at most 256 KB')
         return data
+
+
+def _validate_dashboard_files(archive, seen, manifest):
+    """The dashboard files from PluginPackage.kt: each one named is in the package, a JSON object within its limit."""
+    def read(path, limit, what):
+        name = f'assets/{path}'
+        if name not in seen:
+            raise ValueError(f'The {what} {name} is not in the package')
+        data = archive.read(name)
+        if len(data) > limit:
+            raise ValueError(f'The {what} {name} exceeds {limit // 1024} KB')
+        return data
+
+    def json_object(path, limit, what):
+        try:
+            value = json.loads(read(path, limit, what))
+        except ValueError as error:
+            raise ValueError(f'The {what} assets/{path} is not a JSON object') from error
+        if not isinstance(value, dict):
+            raise ValueError(f'The {what} assets/{path} is not a JSON object')
+        return value
+
+    dashboard = manifest.get('dashboard') or {}
+    for skin in dashboard.get('skins') or []:
+        body = json_object(skin['skin'], 65536, 'dashboard skin file')
+        for font in skin.get('fonts', []):
+            read(font, MAX_PACKAGE_BYTES, 'dashboard skin font')
+        # The looks it gives built-in cards, each a template of its own.
+        if 'cards' in body:
+            cards = body['cards']
+            if not isinstance(cards, dict) or len(cards) > 32:
+                raise ValueError('Dashboard skin cards must be an object of at most 32 card types')
+            for card_type, path in cards.items():
+                if not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', card_type):
+                    raise ValueError('Dashboard skin card type is invalid')
+                if not isinstance(path, str) or not path.endswith('.json'):
+                    raise ValueError('Dashboard skin card template must be a .json file')
+                json_object(path, 65536, 'dashboard skin card template')
+    for card in dashboard.get('cards') or []:
+        json_object(card['template'], 65536, 'dashboard card template')
+        if 'popup' in card:
+            json_object(card['popup']['template'], 65536, 'dashboard card template')
+    for template in dashboard.get('templates') or []:
+        json_object(template['template'], 131072, 'dashboard template')
+        if 'preview' in template:
+            read(template['preview'], 524288, 'dashboard template preview')
+    for view in manifest.get('views') or []:
+        if 'template' in view:
+            json_object(view['template'], 131072, 'plugin view template')
 
 
 def _validate_dex(jar):
@@ -335,6 +747,70 @@ def _step(name, action):
         if isinstance(error, LookupError):
             message = 'GitHub returned not found'
         raise CheckError(name, message) from error
+
+
+def _version_key(version):
+    return tuple(int(part) for part in version.split('.'))
+
+
+def needs_dashboard_release(manifest):
+    """Whether only Kiosk Satellite DASHBOARD_APP_VERSION and later can install the plugin."""
+    return 'entryClass' not in manifest or bool(set(manifest.get('capabilities') or []) & DATA_CAPABILITIES)
+
+
+def card_extra(manifest):
+    """What one of the plugin's dashboard cards has that releases before CARD_EXTRAS_APP_VERSION refuse, in
+    words, or None: rows set to auto, a list setting or a popup."""
+    dashboard = manifest.get('dashboard')
+    cards = dashboard.get('cards') if isinstance(dashboard, dict) else None
+    for card in cards or []:
+        if not isinstance(card, dict):
+            continue
+        if isinstance(card.get('size'), dict) and card['size'].get('rows') == 'auto':
+            return 'rows set to auto'
+        if any(isinstance(row, dict) and row.get('type') == 'list' for row in card.get('settings') or []):
+            return 'a list setting'
+        if 'popup' in card:
+            return 'a popup'
+    return None
+
+
+def app_version_need(manifest):
+    """(release, why) for the oldest Kiosk Satellite release that installs the plugin whatever its minAppVersion
+    says, or None. `why` starts the sentence that tells a submitter what needs that release."""
+    needs = []
+    if needs_dashboard_release(manifest):
+        needs.append((DASHBOARD_APP_VERSION,
+                      'Plugins without code and plugins with dashboard skins, cards or templates need'))
+    extra = card_extra(manifest)
+    if extra:
+        needs.append((CARD_EXTRAS_APP_VERSION, f'A dashboard card with {extra} needs'))
+    declared = manifest.get('capabilities')
+    declared = set(declared) if isinstance(declared, list) else set()
+    for version in set(CAPABILITY_APP_VERSIONS.values()):
+        names = sorted(name for name in declared if CAPABILITY_APP_VERSIONS.get(name) == version)
+        if names:
+            needs.append((version, f'The {" and ".join(names)} '
+                                   f'{"capability needs" if len(names) == 1 else "capabilities need"}'))
+    return max(needs, key=lambda need: _version_key(need[0]), default=None)
+
+
+def oldest_app_version(manifest):
+    """The oldest Kiosk Satellite release that installs the plugin whatever its minAppVersion says, or None."""
+    need = app_version_need(manifest)
+    return need[0] if need else None
+
+
+def app_version_for_index(manifest):
+    """The minAppVersion the index names: the manifest's, raised to the release a plugin needs, so an
+    older app says which release it needs instead of offering a plugin it refuses."""
+    declared = manifest.get('minAppVersion')
+    oldest = oldest_app_version(manifest)
+    if oldest is None:
+        return declared
+    if declared is None or _version_key(declared) < _version_key(oldest):
+        return oldest
+    return declared
 
 
 def check_plugin(github, repository, previous=None):
@@ -417,7 +893,8 @@ def check_plugin(github, repository, previous=None):
     def readme_facts():
         ref = github.api(f'/repos/{repository}/commits/refs/tags/{urllib.parse.quote(tag)}', 128,
                          accept='application/vnd.github.sha').decode().strip()
-        if not re.fullmatch(r'[a-f0-9]{40}', ref):
+        # 40 characters in a SHA-1 repository, 64 in a SHA-256 one.
+        if not re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}', ref):
             raise ValueError('GitHub did not return the release tag revision')
         base = f'https://raw.githubusercontent.com/{full_name}/{ref}/'
         github.get(base + 'README.md', 128 * 1024)
@@ -435,6 +912,13 @@ def check_plugin(github, repository, previous=None):
         'tag': tag,
         'released': release.get('published_at'),
         'minAndroidSdk': manifest['minAndroidSdk'],
+        'minAppVersion': app_version_for_index(manifest),
+        # What the manifest itself says, for the submission check. Left out of the index.
+        'declaredMinAppVersion': manifest.get('minAppVersion'),
+        # Why the index names a newer release than the manifest, for the submission check. Left out of the index.
+        'appVersionNeed': (app_version_need(manifest) or (None, None))[1],
+        # A plugin of files only, such as dashboard skins: it runs no code on the kiosk.
+        'noCode': 'entryClass' not in manifest,
         'headless': manifest.get('headless') is True,
         'capabilities': sorted(manifest['capabilities']),
         'repository': f'https://github.com/{full_name}',
@@ -451,12 +935,29 @@ def check_plugin(github, repository, previous=None):
     }
 
 
+# GitHub sometimes answers a release list with an empty page for a repository that has releases.
+RELEASE_LIST_ATTEMPTS = 4
+RELEASE_LIST_RETRY_SECONDS = 2.0
+
+
 def downloads(github, repository, plugin_id):
-    """Package downloads across every release. Updates count, fleet followers do not download."""
+    """Package downloads across every release. Updates count, fleet followers do not download.
+
+    None when GitHub keeps listing no releases: the caller has just read the latest release, so an
+    empty first page is a bad answer, not a plugin without downloads.
+    """
     total, page = 0, 1
     pattern = re.compile(re.escape(plugin_id) + r'-.+\.zip')
     while page <= 10:
-        releases = github.api(f'/repos/{repository}/releases?per_page=100&page={page}', 4 * 1024 * 1024)
+        path = f'/repos/{repository}/releases?per_page=100&page={page}'
+        releases = github.api(path, 4 * 1024 * 1024)
+        attempt = 1
+        while page == 1 and not releases and attempt < RELEASE_LIST_ATTEMPTS:
+            time.sleep(RELEASE_LIST_RETRY_SECONDS)
+            releases = github.api(path, 4 * 1024 * 1024)
+            attempt += 1
+        if page == 1 and not releases:
+            return None
         for release in releases:
             for item in release.get('assets', []):
                 if pattern.fullmatch(item.get('name', '')):
@@ -479,6 +980,22 @@ def save_list(entries, path=LIST_PATH):
     Path(path).write_text(json.dumps(entries, indent=2) + '\n')
 
 
+def app_version_problem(github, version):
+    """Why a submission's minAppVersion does not pass, or None. Listed plugins may go without one."""
+    if version is None:
+        return ('Add minAppVersion to kiosk-satellite-plugin.json with the oldest Kiosk Satellite release '
+                'the plugin works on, such as "2026.10.40"')
+    try:
+        release = github.api(f'/repos/{APP_REPOSITORY}/releases/tags/{version}')
+    except LookupError:
+        return f'Kiosk Satellite {version} is not a published release'
+    except (RuntimeError, OSError) as error:
+        return str(error)
+    if release.get('draft') is not False:
+        return f'Kiosk Satellite {version} is not a published release'
+    return None
+
+
 def check_submission(github, repository, author, maintainer, entries):
     """The checklist for one submission: (results, facts). Results map each step to None or its error."""
     results = {name: None for name, _ in STEPS}
@@ -492,6 +1009,12 @@ def check_submission(github, repository, author, maintainer, entries):
         for name, _ in STEPS[index + 1:]:
             results[name] = 'Not checked'
         return results, None
+    declared = facts['declaredMinAppVersion']
+    results['appVersion'] = app_version_problem(github, declared)
+    needed = facts['minAppVersion']
+    if not results['appVersion'] and declared != needed:
+        results['appVersion'] = (f'{facts["appVersionNeed"]} Kiosk Satellite {needed} or later. Set minAppVersion to '
+                                 f'{needed} or a newer release')
     owner = facts['owner'] or ''
     if author.lower() not in (owner.lower(), maintainer.lower()) and not (
             facts['ownerType'] == 'Organization' and github.is_public_member(owner, author)):
@@ -577,6 +1100,8 @@ def build_index(github, entries, previous=None, installs=None, now=None, icons=N
             if facts['id'] != entry['id']:
                 raise CheckError('manifest', f'The plugin ID changed from {entry["id"]} to {facts["id"]}')
             icon = facts.pop('iconBytes')
+            facts.pop('declaredMinAppVersion', None)
+            facts.pop('appVersionNeed', None)
             unchanged = facts.pop('unchanged')
             item.update(facts, added=entry.get('added'), status='ok', icon=None)
             if icon and icons:
@@ -586,7 +1111,10 @@ def build_index(github, entries, previous=None, installs=None, now=None, icons=N
                 item['icon'] = icon_base + name
             elif unchanged and before and before.get('icon') and icons and (icons / before['icon'].rsplit('/', 1)[-1]).exists():
                 item['icon'] = before['icon']
-            item['downloads'] = downloads(github, entry['repository'], entry['id'])
+            # Downloads only grow, so a lower or missing count from GitHub keeps the last one.
+            counts = [c for c in (downloads(github, entry['repository'], entry['id']), (before or {}).get('downloads'))
+                      if isinstance(c, int)]
+            item['downloads'] = max(counts, default=0)
         except (CheckError, ValueError, RuntimeError, OSError) as error:
             # Keep what the last good run knew, so the listing still names the plugin.
             if before:

@@ -10,6 +10,8 @@ import zipfile
 
 import community_plugins as cp
 
+cp.RELEASE_LIST_RETRY_SECONDS = 0
+
 REPO = 'alice/kiosk-weather'
 TAG = 'v1.2.0'
 SHA = 'a' * 40
@@ -20,9 +22,11 @@ def manifest(**overrides):
         'schemaVersion': 1, 'apiVersion': 1, 'id': 'weather', 'name': 'Weather', 'version': '1.2.0',
         'entryClass': 'me.alice.weather.WeatherPlugin', 'minAndroidSdk': 26, 'capabilities': ['overlay'],
         'description': 'Shows the weather.', 'author': 'Alice', 'license': 'MIT', 'settings': [],
+        'minAppVersion': '2026.10.40',
     }
     data.update(overrides)
-    return data
+    # None leaves the field out.
+    return {k: v for k, v in data.items() if v is not None}
 
 
 def _put(archive, name, body):
@@ -40,11 +44,12 @@ def jar(files=None):
     return buffer.getvalue()
 
 
-def package(data=None, extra=None):
+def package(data=None, extra=None, code=True):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as archive:
         _put(archive, 'kiosk-satellite-plugin.json', json.dumps(data or manifest()))
-        _put(archive, 'plugin.jar', jar())
+        if code:
+            _put(archive, 'plugin.jar', jar())
         _put(archive, 'LICENSE', 'MIT')
         for name, body in (extra or {}).items():
             _put(archive, name, body)
@@ -68,7 +73,10 @@ class FakeGitHub:
         self.manifest = data or manifest()
         self.zip = zip_bytes or package(self.manifest)
         self.members = set(members)
+        self.tag_revision = SHA
         self.downloaded = []
+        # How many release list requests answer with an empty page first, as GitHub sometimes does.
+        self.empty_release_lists = 0
         digest = hashlib.sha256(self.zip).hexdigest()
         name = f'{self.manifest["id"]}-{self.manifest["version"]}.zip'
         self.repo = {
@@ -97,10 +105,16 @@ class FakeGitHub:
         if path == f'/repos/{REPO}/releases/latest':
             return self.release
         if path.startswith(f'/repos/{REPO}/releases?'):
+            if self.empty_release_lists:
+                self.empty_release_lists -= 1
+                return []
             older = {'assets': [{'name': 'weather-1.1.0.zip', 'download_count': 12}, {'name': 'weather-1.1.0.zip.sha256', 'download_count': 99}]}
             return [self.release, older]
         if path == f'/repos/{REPO}/commits/refs/tags/{TAG}':
-            return SHA.encode()
+            return self.tag_revision.encode()
+        for version in ('2026.10.40', '2026.12.20', '2026.12.28'):
+            if path == f'/repos/{cp.APP_REPOSITORY}/releases/tags/{version}':
+                return {'draft': False, 'prerelease': False, 'tag_name': version}
         raise LookupError(path)
 
     def get(self, url, limit, accept=None):
@@ -129,20 +143,129 @@ class RepositoryTest(unittest.TestCase):
 class ManifestTest(unittest.TestCase):
     def test_valid_manifest(self):
         cp.validate_manifest(manifest())
-        cp.validate_manifest(manifest(capabilities=['camera', 'barcode', 'ma']))
+        cp.validate_manifest(manifest(capabilities=['camera', 'barcode', 'microphone', 'ma', 'player']))
         cp.validate_manifest(manifest(capabilities=['screensaver', 'screensaver.mode']))
+        cp.validate_manifest(manifest(capabilities=['host.read', 'vision.match', 'voice.match']))
+        cp.validate_manifest(manifest(capabilities=['entities', 'device.owner']))
+        cp.validate_manifest(manifest(settings=[{'key': 'tap', 'title': 'Tap', 'type': 'action', 'default': {}}]))
 
     def test_rules_from_the_app(self):
         for change in [
             {'schemaVersion': True}, {'apiVersion': 2}, {'id': 'Weather'}, {'version': '1.2'}, {'entryClass': 'Plugin'},
-            {'minAndroidSdk': 23}, {'capabilities': ['microphone']}, {'capabilities': ['noise']},
+            {'minAndroidSdk': 23}, {'capabilities': ['bluetooth']}, {'capabilities': ['noise']}, {'capabilities': ['vision.match']},
+            {'capabilities': ['voice.match']}, {'capabilities': ['host.read', 'face.recognition']},
             {'capabilities': ['voice.skin', 'overlay']}, {'author': ' '}, {'headless': 'yes'},
             {'voiceSkinThumbnail': 'thumb.png'}, {'settings': [{'key': 'a', 'title': 'A', 'type': 'secret', 'default': 'x'}]},
+            {'settings': [{'key': 'a', 'title': 'A', 'type': 'action', 'default': {'type': 'refresh'}}]},
             {'settings': [{'key': 'a', 'title': 'A', 'type': 'string'}, {'key': 'a', 'title': 'B', 'type': 'string'}]},
             {'commands': [{'id': 'Run', 'title': 'Run'}]}, {'buttons': [{'id': 'test', 'title': 'Test'}]},
+            {'minAppVersion': '2026.10'}, {'minAppVersion': '2026.09.1'}, {'minAppVersion': 'v2026.10.40'},
+            {'minAppVersion': '2026.10.40-beta'}, {'minAppVersion': 2026},
         ]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 cp.validate_manifest(manifest(**change))
+
+
+def dashboard_manifest(**overrides):
+    """A plugin without code that brings a skin, a card and a dashboard template."""
+    data = manifest(entryClass=None, capabilities=['dashboard.skin', 'dashboard.card', 'dashboard.template'],
+                    dashboard={
+                        'skins': [{'key': 'neon', 'name': 'Neon', 'skin': 'skins/neon.json', 'fonts': ['fonts/Oswald.ttf']}],
+                        'cards': [{
+                            'key': 'ring', 'name': 'Ring', 'description': 'A ring.', 'icon': 'mdi:fan',
+                            'group': 'controls', 'template': 'cards/ring.json', 'size': {'columns': 4, 'rows': 3},
+                            'settings': [
+                                {'key': 'entity', 'type': 'entity', 'name': 'Entity', 'domains': ['fan', 'light']},
+                                {'key': 'speed', 'type': 'number', 'name': 'Speed', 'min': 30, 'max': 720,
+                                 'step': 30, 'default': 240},
+                                {'key': 'look', 'type': 'select', 'name': 'Look',
+                                 'options': [{'value': 'ring', 'label': 'Ring'}]},
+                                {'key': 'spin', 'type': 'switch', 'name': 'Spin', 'default': True},
+                            ],
+                        }],
+                        'templates': [{'key': 'panel', 'name': 'Panel', 'description': 'Lights and climate.',
+                                       'template': 'templates/panel.json', 'preview': 'templates/panel.webp',
+                                       'skin': 'neon'}],
+                    })
+    data.update(overrides)
+    return data
+
+
+def dashboard_files(skin=None):
+    return {
+        'assets/skins/neon.json': json.dumps(skin if skin is not None else {'cards': {'tile': 'cards/tile.json'}}),
+        'assets/fonts/Oswald.ttf': b'\0\1\0\0',
+        'assets/cards/tile.json': '{"type": "box"}',
+        'assets/cards/ring.json': '{"type": "vector", "ops": []}',
+        'assets/templates/panel.json': '{"slots": {}, "views": []}',
+        'assets/templates/panel.webp': b'RIFF',
+    }
+
+
+class DashboardTest(unittest.TestCase):
+    def test_a_plugin_without_code_brings_dashboard_files(self):
+        cp.validate_manifest(dashboard_manifest())
+        cp.validate_package(package(dashboard_manifest(), dashboard_files(), code=False), dashboard_manifest())
+        # A plugin with code can bring them too.
+        coded = dashboard_manifest(entryClass='me.alice.Dash', capabilities=['overlay', 'dashboard.skin',
+                                                                             'dashboard.card', 'dashboard.template'])
+        cp.validate_manifest(coded)
+        cp.validate_package(package(coded, dashboard_files()), coded)
+
+    def test_manifest_rules_from_the_app(self):
+        base = dashboard_manifest()
+        def changed(edit):
+            data = json.loads(json.dumps(base))
+            edit(data)
+            return data
+        cases = [
+            changed(lambda d: d['capabilities'].append('overlay')),
+            changed(lambda d: d.update(commands=[{'id': 'run', 'title': 'Run'}])),
+            changed(lambda d: d['capabilities'].remove('dashboard.skin')),
+            changed(lambda d: d['dashboard'].update(skins=[])),
+            changed(lambda d: d['dashboard'].update(extra=[])),
+            changed(lambda d: d['dashboard']['skins'][0].update(key='Bad Key')),
+            changed(lambda d: d['dashboard']['skins'][0].update(fonts=['fonts/x.woff'])),
+            changed(lambda d: d['dashboard']['cards'][0].update(template='cards/ring.js')),
+            changed(lambda d: d['dashboard']['cards'][0].update(icon='fan')),
+            changed(lambda d: d['dashboard']['cards'][0].update(group='plugins')),
+            changed(lambda d: d['dashboard']['cards'][0].update(size={'columns': 13})),
+            changed(lambda d: d['dashboard']['cards'][0].update(size={'columns': 'auto'})),
+            changed(lambda d: d['dashboard']['cards'][0].update(size={'rows': 'fit'})),
+            changed(lambda d: d['dashboard']['cards'][0]['settings'].append(
+                {'key': 'visibility', 'type': 'text', 'name': 'V'})),
+            changed(lambda d: d['dashboard']['cards'][0]['settings'].append(
+                {'key': 'speed', 'type': 'text', 'name': 'Again'})),
+            changed(lambda d: d['dashboard']['cards'][0]['settings'].append({'key': 'a', 'type': 'script', 'name': 'A'})),
+            changed(lambda d: d['dashboard']['cards'][0]['settings'].append({'key': 'a', 'type': 'select', 'name': 'A'})),
+            changed(lambda d: d['dashboard']['cards'][0]['settings'].append(
+                {'key': 'a', 'type': 'text', 'name': 'A', 'min': 1})),
+            changed(lambda d: d['dashboard']['cards'][0]['settings'].append(
+                {'key': 'a', 'type': 'switch', 'name': 'A', 'default': 'yes'})),
+            changed(lambda d: d['dashboard']['templates'][0].update(skin='paper')),
+            changed(lambda d: d['dashboard']['templates'][0].update(preview='templates/panel.gif')),
+            changed(lambda d: d['dashboard'].update(cards=[d['dashboard']['cards'][0]] * 2)),
+        ]
+        for data in cases:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                cp.validate_manifest(data)
+
+    def test_package_rules_from_the_app(self):
+        data = dashboard_manifest()
+        missing = dashboard_files()
+        del missing['assets/templates/panel.webp']
+        cases = [
+            # No code, no plugin.jar.
+            package(data, dashboard_files()),
+            package(data, missing, code=False),
+            package(data, {**dashboard_files(), 'assets/cards/ring.json': '[]'}, code=False),
+            package(data, dashboard_files(skin={'cards': {'Tile': 'cards/tile.json'}}), code=False),
+            package(data, dashboard_files(skin={'cards': {'tile': 'cards/missing.json'}}), code=False),
+            package(data, {**dashboard_files(), 'assets/skins/neon.json': 'not json'}, code=False),
+        ]
+        for case in cases:
+            with self.assertRaises(ValueError):
+                cp.validate_package(case, data)
 
 
 class PackageTest(unittest.TestCase):
@@ -161,9 +284,9 @@ class PackageTest(unittest.TestCase):
                 cp.validate_package(data, manifest())
         broken = io.BytesIO()
         with zipfile.ZipFile(broken, 'w') as archive:
-            archive.writestr('kiosk-satellite-plugin.json', json.dumps(manifest()))
-            archive.writestr('plugin.jar', jar({'Main.class': b'cafe'}))
-            archive.writestr('LICENSE', 'MIT')
+            _put(archive, 'kiosk-satellite-plugin.json', json.dumps(manifest()))
+            _put(archive, 'plugin.jar', jar({'Main.class': b'cafe'}))
+            _put(archive, 'LICENSE', 'MIT')
         with self.assertRaises(ValueError):
             cp.validate_package(broken.getvalue(), manifest())
 
@@ -208,6 +331,17 @@ class SubmissionTest(unittest.TestCase):
         self.assertEqual(facts['readmeBaseUrl'], f'https://raw.githubusercontent.com/Alice/kiosk-weather/{SHA}/')
         self.assertIn('passed every check', cp.submission_report(results, facts))
 
+    def test_a_sha256_repository_names_its_tag_by_64_characters(self):
+        github = FakeGitHub()
+        github.tag_revision = 'b' * 64
+        github.files[f'https://raw.githubusercontent.com/Alice/kiosk-weather/{"b" * 64}/README.md'] = b'# Weather'
+        results, facts = cp.check_submission(github, REPO, 'alice', 'x', [])
+        self.assertTrue(all(error is None for error in results.values()), results)
+        self.assertEqual(facts['readmeBaseUrl'], f'https://raw.githubusercontent.com/Alice/kiosk-weather/{"b" * 64}/')
+        for revision in ['b' * 63, 'b' * 41, 'B' * 64, 'v1.2.0']:
+            github.tag_revision = revision
+            self.assertIn('release tag revision', cp.check_submission(github, REPO, 'alice', 'x', [])[0]['readme'])
+
     def test_someone_else_cannot_submit_the_repository(self):
         results, _ = cp.check_submission(FakeGitHub(), REPO, 'mallory', 'jxlarrea', [])
         self.assertIn('does not own', results['owner'])
@@ -237,6 +371,132 @@ class SubmissionTest(unittest.TestCase):
         github.files[f'https://github.com/{REPO}/releases/download/{TAG}/{name}'] = package(manifest(name='Other'))
         self.assertIn('checksum', cp.check_submission(github, REPO, 'alice', 'x', [])[0]['package'])
 
+    def test_a_plugin_without_code_names_the_release_that_installs_it(self):
+        data = dashboard_manifest()
+        github = FakeGitHub(data, package(data, dashboard_files(), code=False))
+        results, facts = cp.check_submission(github, REPO, 'alice', 'x', [])
+        self.assertIn(cp.DASHBOARD_APP_VERSION, results['appVersion'])
+        self.assertTrue(all(error is None for step, error in results.items() if step != 'appVersion'), results)
+        self.assertTrue(facts['noCode'])
+
+    def test_a_match_capability_names_the_release_that_takes_it(self):
+        # The manifest names 2026.10.40, which refuses both capabilities.
+        release = cp.CAPABILITY_APP_VERSIONS['vision.match']
+        for capabilities, why in ((['host.read', 'vision.match'], 'The vision.match capability needs'),
+                                  (['host.read', 'voice.match'], 'The voice.match capability needs'),
+                                  (['host.read', 'voice.match', 'vision.match'],
+                                   'The vision.match and voice.match capabilities need')):
+            data = manifest(capabilities=capabilities)
+            results, facts = cp.check_submission(FakeGitHub(data, package(data)), REPO, 'alice', 'x', [])
+            self.assertEqual(results['appVersion'], f'{why} Kiosk Satellite {release} or later. '
+                                                    f'Set minAppVersion to {release} or a newer release')
+            self.assertTrue(all(error is None for step, error in results.items() if step != 'appVersion'), results)
+            self.assertEqual((facts['minAppVersion'], facts['declaredMinAppVersion']), (release, '2026.10.40'))
+        # A manifest that names the release passes, and so does a plugin with neither capability.
+        data = manifest(capabilities=['host.read', 'vision.match', 'voice.match'], minAppVersion=release)
+        results, facts = cp.check_submission(FakeGitHub(data, package(data)), REPO, 'alice', 'x', [])
+        self.assertTrue(all(error is None for error in results.values()), results)
+        self.assertEqual(facts['minAppVersion'], release)
+        self.assertIsNone(cp.oldest_app_version(manifest(capabilities=['overlay', 'host.read'])))
+        # A card extra with a match capability names the newer of the two releases.
+        both = dashboard_manifest()
+        both['dashboard']['cards'][0]['size'] = {'columns': 12, 'rows': 'auto'}
+        both['capabilities'] = both['capabilities'] + ['host.read', 'vision.match']
+        self.assertEqual(cp.app_version_need(both), (release, 'The vision.match capability needs'))
+        mic_release = cp.CAPABILITY_APP_VERSIONS['microphone']
+        mic = manifest(capabilities=['microphone'])
+        results, facts = cp.check_submission(FakeGitHub(mic, package(mic)), REPO, 'alice', 'x', [])
+        self.assertEqual(results['appVersion'], f'The microphone capability needs Kiosk Satellite {mic_release} or later. '
+                                                f'Set minAppVersion to {mic_release} or a newer release')
+        self.assertEqual(facts['minAppVersion'], mic_release)
+
+    def test_a_card_sized_to_its_content_names_the_release_that_takes_it(self):
+        # The manifest names 2026.10.40, which refuses the card's size.
+        data = dashboard_manifest()
+        data['dashboard']['cards'][0]['size'] = {'columns': 12, 'rows': 'auto'}
+        cp.validate_manifest(data)
+        self.assertEqual(cp.card_extra(data), 'rows set to auto')
+        self.assertEqual(cp.app_version_for_index(data), cp.CARD_EXTRAS_APP_VERSION)
+        github = FakeGitHub(data, package(data, dashboard_files(), code=False))
+        results, _ = cp.check_submission(github, REPO, 'alice', 'x', [])
+        self.assertIn('rows set to auto', results['appVersion'])
+        self.assertIn(cp.CARD_EXTRAS_APP_VERSION, results['appVersion'])
+        # Fixed rows keep the release dashboard cards came with.
+        fixed = dashboard_manifest()
+        self.assertIsNone(cp.card_extra(fixed))
+        self.assertEqual(cp.app_version_for_index(fixed), cp.DASHBOARD_APP_VERSION)
+        self.assertNotIn('appVersionNeed', cp.build_index(github, [{'repository': REPO, 'id': 'weather', 'added': '2026-10-01'}])['plugins'][0])
+
+    def test_a_card_keeps_rows_and_brings_a_popup(self):
+        def doors(**more):
+            return {'key': 'doors', 'type': 'list', 'name': 'Doors', 'addTitle': 'Add door', 'maxItems': 24,
+                    'row': {'title': 'label', 'subtitle': ['contact', 'lock']},
+                    'fields': [
+                        {'key': 'label', 'title': 'Name', 'type': 'string', 'required': True},
+                        {'key': 'contact', 'title': 'Sensor', 'type': 'entity', 'domains': ['binary_sensor']},
+                        {'key': 'lock', 'title': 'Lock', 'type': 'entity', 'domains': ['lock']},
+                    ], **more}
+        def with_list(setting):
+            data = dashboard_manifest()
+            data['dashboard']['cards'][0]['settings'] = [setting]
+            return data
+        good = with_list(doors())
+        cp.validate_manifest(good)
+        self.assertEqual(cp.card_extra(good), 'a list setting')
+        self.assertEqual(cp.app_version_for_index(good), cp.CARD_EXTRAS_APP_VERSION)
+        extra = {'key': 'x', 'title': 'X'}
+        for bad in (doors(fields=[]), doors(default=[]), doors(maxItems=33), doors(row={'title': 'missing'}),
+                    doors(fields=[{**extra, 'type': 'action'}]), doors(fields=[{**extra, 'type': 'list'}]),
+                    doors(fields=[{**extra, 'type': 'string', 'choices': 'plugin'}]),
+                    doors(fields=[{**extra, 'type': 'string', 'domains': ['lock']}]),
+                    {'key': 'a', 'type': 'text', 'name': 'A', 'fields': []}):
+            with self.assertRaises(ValueError, msg=bad):
+                cp.validate_manifest(with_list(bad))
+        # A popup of the card's own: a second template the package carries.
+        def with_popup(popup):
+            data = dashboard_manifest()
+            data['dashboard']['cards'][0]['popup'] = popup
+            return data
+        popped = with_popup({'template': 'cards/ring-details.json', 'name': 'Ring', 'icon': 'mdi:fan'})
+        cp.validate_manifest(popped)
+        self.assertEqual(cp.card_extra(popped), 'a popup')
+        files = dashboard_files()
+        with self.assertRaises(ValueError):
+            cp.validate_package(package(popped, files, code=False), popped)
+        cp.validate_package(package(popped, {**files, 'assets/cards/ring-details.json': '{"type": "text"}'}, code=False),
+                            popped)
+        for bad in ('cards/ring-details.json', {'name': 'Ring'}, {'template': 'cards/ring.js'},
+                    {'template': 'cards/ring-details.json', 'icon': 'fan'},
+                    {'template': 'cards/ring-details.json', 'rows': 3}):
+            with self.assertRaises(ValueError, msg=bad):
+                cp.validate_manifest(with_popup(bad))
+
+    def test_entity_settings_name_the_domains_their_picker_offers(self):
+        def with_setting(**more):
+            return manifest(settings=[{'key': 'door', 'title': 'Door', 'type': 'entity', 'default': '', **more}])
+        cp.validate_manifest(with_setting(domains=['binary_sensor', 'lock']))
+        cp.validate_manifest(manifest(settings=[{
+            'key': 'doors', 'title': 'Doors', 'type': 'list', 'default': [],
+            'fields': [{'key': 'lock', 'title': 'Lock', 'type': 'entity', 'domains': ['lock']}]}]))
+        for bad in (with_setting(domains='lock'), with_setting(domains=[]), with_setting(domains=['Lock']),
+                    with_setting(domains=['lock'] * 9), with_setting(type='string', domains=['lock']),
+                    manifest(settings=[{'key': 'doors', 'title': 'Doors', 'type': 'list', 'default': [],
+                                        'fields': [{'key': 'name', 'title': 'Name', 'type': 'string',
+                                                    'domains': ['lock']}]}])):
+            with self.assertRaises(ValueError):
+                cp.validate_manifest(bad)
+
+    def test_a_submission_names_a_published_kiosk_satellite_release(self):
+        results, _ = cp.check_submission(FakeGitHub(manifest(minAppVersion=None)), REPO, 'alice', 'x', [])
+        self.assertIn('Add minAppVersion', results['appVersion'])
+        self.assertTrue(all(error is None for step, error in results.items() if step != 'appVersion'), results)
+        results, _ = cp.check_submission(FakeGitHub(manifest(minAppVersion='2026.10.99')), REPO, 'alice', 'x', [])
+        self.assertEqual(results['appVersion'], 'Kiosk Satellite 2026.10.99 is not a published release')
+        github = FakeGitHub(manifest(minAppVersion='Weather'))
+        results, _ = cp.check_submission(github, REPO, 'alice', 'x', [])
+        self.assertIn('Invalid minAppVersion', results['manifest'])
+        self.assertEqual(results['appVersion'], 'Not checked')
+
     def test_reads_the_issue_form(self):
         body = '### Repository\n\nhttps://github.com/alice/kiosk-weather\n\n### Anything else\n\n_No response_\n'
         self.assertEqual(cp.form_field(body, 'Repository'), 'https://github.com/alice/kiosk-weather')
@@ -263,6 +523,27 @@ class IndexTest(unittest.TestCase):
         self.assertEqual((plugin['status'], plugin['stars'], plugin['downloads'], plugin['installs']), ('ok', 9, 42, 41))
         self.assertEqual(plugin['added'], '2026-10-02')
 
+    def test_listed_plugins_may_go_without_a_minimum_app_version(self):
+        self.assertEqual(cp.build_index(FakeGitHub(), self.entries)['plugins'][0]['minAppVersion'], '2026.10.40')
+        plugin = cp.build_index(FakeGitHub(manifest(minAppVersion=None)), self.entries)['plugins'][0]
+        self.assertEqual((plugin['status'], plugin['minAppVersion']), ('ok', None))
+
+    def test_older_apps_are_never_offered_a_plugin_they_refuse(self):
+        data = dashboard_manifest()
+        github = FakeGitHub(data, package(data, dashboard_files(), code=False))
+        plugin = cp.build_index(github, self.entries)['plugins'][0]
+        # The manifest names 2026.10.40, which refuses plugins without code.
+        self.assertEqual((plugin['status'], plugin['minAppVersion'], plugin['noCode']),
+                         ('ok', cp.DASHBOARD_APP_VERSION, True))
+        self.assertNotIn('declaredMinAppVersion', plugin)
+        coded = cp.build_index(FakeGitHub(), self.entries)['plugins'][0]
+        self.assertEqual((coded['minAppVersion'], coded['noCode']), ('2026.10.40', False))
+        # A listed plugin that declares a match capability is raised the same way.
+        data = manifest(capabilities=['host.read', 'voice.match'])
+        matched = cp.build_index(FakeGitHub(data, package(data)), self.entries)['plugins'][0]
+        self.assertEqual((matched['status'], matched['minAppVersion']), ('ok', cp.CAPABILITY_APP_VERSIONS['voice.match']))
+        self.assertNotIn('appVersionNeed', matched)
+
     def test_small_install_counts_stay_hidden(self):
         self.assertIsNone(cp.build_index(FakeGitHub(), self.entries, installs={'weather': 4})['plugins'][0]['installs'])
 
@@ -271,6 +552,20 @@ class IndexTest(unittest.TestCase):
         github = FakeGitHub()
         cp.build_index(github, self.entries, previous=first)
         self.assertFalse(any(url.endswith('.zip') for url in github.downloaded))
+
+    def test_an_empty_release_list_is_asked_again(self):
+        github = FakeGitHub()
+        github.empty_release_lists = 2
+        self.assertEqual(cp.build_index(github, self.entries)['plugins'][0]['downloads'], 42)
+
+    def test_downloads_never_drop_below_the_last_refresh(self):
+        first = cp.build_index(FakeGitHub(), self.entries)
+        first['plugins'][0]['downloads'] = 50
+        github = FakeGitHub()
+        github.empty_release_lists = cp.RELEASE_LIST_ATTEMPTS
+        self.assertEqual(cp.build_index(github, self.entries, previous=first)['plugins'][0]['downloads'], 50)
+        # A lower count from GitHub keeps the higher one too.
+        self.assertEqual(cp.build_index(FakeGitHub(), self.entries, previous=first)['plugins'][0]['downloads'], 50)
 
     def test_a_broken_plugin_keeps_its_last_listing(self):
         first = cp.build_index(FakeGitHub(), self.entries)
@@ -310,6 +605,78 @@ class TokenTest(unittest.TestCase):
         self.assertNotIn('Authorization', sent[1][2])
         with self.assertRaises(ValueError):
             github.get('https://example.com/x', 10)
+
+
+class ViewManifestTest(unittest.TestCase):
+    def test_coded_and_codeless_view_plugins_validate(self):
+        coded = manifest(
+            minAppVersion=cp.CAPABILITY_APP_VERSIONS['view'],
+            capabilities=['view'],
+            views=[
+                {
+                    'key': 'board',
+                    'title': 'Board',
+                    'icon': 'mdi:view-dashboard-outline',
+                    'layout': 'standard',
+                    'tabs': [{'id': 'main', 'label': 'Main', 'icon': 'mdi:home'}],
+                    'actions': [{'id': 'add', 'label': 'Add', 'icon': 'mdi:plus', 'primary': True}],
+                },
+                {
+                    'key': 'pulse',
+                    'title': 'Pulse',
+                    'layout': 'full_bleed',
+                    'template': 'views/pulse.json',
+                },
+            ],
+        )
+        cp.validate_manifest(coded)
+        cp.validate_package(package(coded, {'assets/views/pulse.json': '{"type": "box"}'}), coded)
+
+        codeless = {
+            'schemaVersion': 1,
+            'id': 'pulse-views',
+            'name': 'Pulse Views',
+            'version': '1.0.0',
+            'apiVersion': 1,
+            'minAndroidSdk': 24,
+            'minAppVersion': cp.CAPABILITY_APP_VERSIONS['view'],
+            'description': 'Template-only views',
+            'author': 'Alice',
+            'license': 'MIT',
+            'capabilities': ['view'],
+            'settings': [],
+            'views': [{'key': 'pulse', 'title': 'Pulse', 'template': 'views/pulse.json'}],
+        }
+        cp.validate_manifest(codeless)
+        cp.validate_package(package(codeless, {'assets/views/pulse.json': '{"type": "box"}'}, code=False), codeless)
+
+    def test_rejects_invalid_view_declarations(self):
+        with self.assertRaisesRegex(ValueError, 'view capability'):
+            cp.validate_manifest(manifest(views=[{'key': 'board', 'title': 'Board'}]))
+        codeless_no_tpl = {
+            'schemaVersion': 1,
+            'id': 'bad-views',
+            'name': 'Bad Views',
+            'version': '1.0.0',
+            'apiVersion': 1,
+            'minAndroidSdk': 24,
+            'minAppVersion': cp.CAPABILITY_APP_VERSIONS['view'],
+            'description': 'Missing template on codeless view',
+            'author': 'Alice',
+            'license': 'MIT',
+            'capabilities': ['view'],
+            'settings': [],
+            'views': [{'key': 'board', 'title': 'Board'}],
+        }
+        with self.assertRaisesRegex(ValueError, 'without code needs a template'):
+            cp.validate_manifest(codeless_no_tpl)
+        coded_tpl = manifest(
+            minAppVersion=cp.CAPABILITY_APP_VERSIONS['view'],
+            capabilities=['view'],
+            views=[{'key': 'pulse', 'title': 'Pulse', 'template': 'views/pulse.json'}],
+        )
+        with self.assertRaisesRegex(ValueError, 'plugin view template'):
+            cp.validate_package(package(coded_tpl), coded_tpl)
 
 
 if __name__ == '__main__':

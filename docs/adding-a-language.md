@@ -96,7 +96,16 @@ Only letters are compared: spaces, hyphens and apostrophes don't count, so
 - Add the same name to the `options` of the `language` setting in
   `kiosk-satellite-plugin.json`, in the same order as the index.
 
-## 4. Check
+## 4. The dashboard card
+
+Run `node tools/card.js`: it writes the card's template,
+`assets/cards/word-clock.json`, from the language files. Then add the language,
+and each of its variants, to the `options` of the card's own `language` setting
+under `dashboard` in `kiosk-satellite-plugin.json`. The tests say what is
+missing. An entry's `label` holds 40 characters at most, and the setting 24
+entries.
+
+## 5. Check
 
 ```sh
 python3 tools/test.py
@@ -110,6 +119,8 @@ For every language and variant, the tests check:
   top to bottom, spell the expected sentence, and the corner dots count the
   minutes past it;
 - the setting, the index and the files name the same languages;
+- the card's template and its Language setting are up to date, and the card
+  lights the same letters as the screensaver at every minute;
 - each language with variants has its setting, as above, and no other
   language has one.
 
